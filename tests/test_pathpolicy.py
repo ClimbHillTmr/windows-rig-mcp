@@ -7,6 +7,7 @@ regression. Every case below is an attempt to write outside the root.
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -46,6 +47,19 @@ class ContainmentTests(unittest.TestCase):
 
 
 class WritePathTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "NTFS junction")
+    def test_reparse_point_is_refused_before_creating_a_file(self):
+        import _winapi
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "data"
+            directory.mkdir()
+            junction = root / "alias"
+            _winapi.CreateJunction(str(directory), str(junction))
+            with self.assertRaisesRegex(PathDenied, "reparse point"):
+                resolve_write_path(str(junction / "new.txt"), str(root))
+
     def assert_allowed(self, path: str) -> None:
         resolve_write_path(path, ROOT)  # must not raise
 

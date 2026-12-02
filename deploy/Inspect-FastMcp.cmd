@@ -31,6 +31,6 @@ echo === Settings fields (for the fallback path only) ===
 "%PY%" -c "from rig_gateway.server import mcp; print(sorted(type(mcp.settings).model_fields.keys()))"
 
 echo === tier inventory as configured ===
-"%PY%" -c "from rig_gateway import server; server.build(False, False); print(sorted(server.mcp._tool_manager._tools.keys()))"
+"%PY%" -c "import asyncio; from rig_gateway.server import mcp; print(sorted(t.name for t in asyncio.run(mcp.list_tools())))"
 
 echo PROBE_DONE

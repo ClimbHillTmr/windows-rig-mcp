@@ -172,6 +172,21 @@ class SelfCheckUrlTests(unittest.TestCase):
         result = server.host_status()
         self.assertIn("note", result)
 
+    def test_status_reports_identity_mode_runtime_and_health(self):
+        """A healthy host is not an answer; which session it is in is.
+
+        These four blocks are what turn "the service is up" into "the service
+        can see the desktop and the user's devices".
+        """
+        from rig_gateway import server
+        result = server.host_status()
+        for block in ("identity", "mode", "runtime", "health"):
+            self.assertIn(block, result, f"host_status lost the {block} block")
+        self.assertIsInstance(result["identity"]["interactive"], bool)
+        self.assertIn(result["mode"]["scope"], ("manual", "boot", "logon"))
+        self.assertIn("manifest_stale", result["runtime"])
+        self.assertIn("interactive_desktop", result["health"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

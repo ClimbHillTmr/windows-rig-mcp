@@ -10,16 +10,16 @@ Two things this module is careful about, both learned the hard way:
 1. ``startswith`` is not containment. ``C:\\rootX`` starts with ``C:\\root``.
    Every check resolves the path and compares *path components*.
 
-2. Canonicalisation is best-effort. The remote filesystem may contain junctions
-   we cannot resolve from this machine, so a resolved-inside result is
-   necessary but not sufficient. It is still far better than a prefix test, and
-   it fails closed for the realistic mistake (a typo landing outside the root).
+2. The server runs on the filesystem it checks. Reject Windows reparse points
+   along the write path, including any ancestors of a configured sandbox.
 """
 from __future__ import annotations
 
 import ntpath
 import os
 import re
+import stat
+from pathlib import Path
 
 ENV_VAR = "RIG_SANDBOX_ROOT"
 
@@ -102,6 +102,15 @@ def resolve_write_path(path: str, root: str | None = None, *, must_exist: bool =
         raise PathDenied(
             f"Path {path!r} normalises to {absolute!r}, which is outside the sandbox "
             f"root {_norm(root)!r}. Writes are confined to that root by policy.")
+    if os.name == "nt":
+        target = Path(absolute)
+        for part in (*reversed(target.parents), target):
+            try:
+                attributes = part.lstat().st_file_attributes
+            except FileNotFoundError:
+                break  # New file or directory beneath the checked prefix.
+            if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise PathDenied(f"Write path crosses a reparse point: {part}")
     if must_exist and not os.path.exists(absolute):
         raise PathDenied(f"Path {absolute!r} does not exist.")
     return absolute

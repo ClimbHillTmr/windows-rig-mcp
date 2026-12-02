@@ -63,7 +63,12 @@ python -m venv .venv
 |---|---|
 | 目标机本地可用，使用机失败 | 两端登录状态、设备邀请或共享、端口访问规则和实际监听地址。[按现象排障](docs/operations.md#故障排查) |
 | 端口发生变化 | 在目标机重新生成连接记录。Codex 可以核对身份和权限后更新本地 URL；Claude Code 遇到不同 URL 会提示检查已有条目。[Codex 端口修复](docs/reliability.md#自动修复-codex-端口) |
-| 需要写文件、截图或远程输入 | Tier 1 提供 5 个只读工具；Tier 2 共 12 个；Tier 3 共 15 个，执行命令和输入还需服务端显式授权。网关 HTTP 本身无身份认证，应通过私网访问规则限定使用者。[权限与沙箱](docs/operations.md) |
+| 需要写文件、截图或远程输入 | Tier 1 提供 6 个只读工具；Tier 2 共 13 个；Tier 3 共 16 个，执行命令和输入还需服务端显式授权。网关 HTTP 本身无身份认证，应通过私网访问规则限定使用者。[权限与沙箱](docs/operations.md) |
+| 服务“活着”但截图、输入或打印不可用 | 先看 `host_status` 的 `identity.session_id`、`identity.interactive` 和 `mode.scope`。开机任务以 SYSTEM 运行在 session 0：没有可见桌面，也没有当前用户的打印机。`health` 工具与 `/healthz` 返回同样的信息。 |
+
+`host_status` 返回 `identity`（用户、会话、桌面可见性、完整性级别）、`mode`（手动 / 开机 / 登录启动）、`runtime`（版本、进程、端口、运行清单）与 `health`（交互桌面、Spooler、默认打印机）四块。桌面类工具在非交互会话会直接以 `SESSION_NOT_INTERACTIVE` 拒绝，而不是在更深处报一个无关错误。
+
+服务启动时写入运行清单（`RIG_RUNTIME_MANIFEST` 可指定路径），记录 pid、会话、端口和启动方式。管理脚本按清单识别进程；不要用命令行字符串匹配来判定“哪个是网关”，那会把执行匹配的脚本自己也选进去。
 
 ## 端口与版本更新
 

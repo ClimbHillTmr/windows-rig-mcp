@@ -1,0 +1,3 @@
+# Deploy-OnRig.ps1 verifies these files byte-for-byte after transfer.
+/pyproject.toml text eol=lf
+/rig_gateway/*.py text eol=lf

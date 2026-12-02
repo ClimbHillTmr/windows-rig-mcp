@@ -18,6 +18,7 @@ whatever MCPServer is actually installed.
 from __future__ import annotations
 
 import inspect
+import asyncio
 import sys
 import unittest
 from pathlib import Path
@@ -63,6 +64,21 @@ class RealFastMcpBindingTests(unittest.TestCase):
             resolve_http_binding(method), "kwargs",
             f"installed run() signature is {list(params)} with no **kwargs; "
             "the server would fail to bind host/port")
+
+
+class TierInventoryTests(unittest.TestCase):
+    def test_server_instances_keep_their_own_tier(self):
+        from rig_gateway.server import build
+
+        read = {"host_status", "system_info", "list_processes", "list_directory",
+                "read_file", "health"}
+        files = read | {"capture_screen", "write_file", "make_directory", "move_path",
+                        "delete_path", "transfer_in", "transfer_out"}
+        commands = files | {"run_command", "type_text", "press_keys"}
+        servers = [(build(False, False), read), (build(False, True), commands),
+                   (build(True, False), files)]
+        for server, expected in servers:
+            self.assertEqual({t.name for t in asyncio.run(server.list_tools())}, expected)
 
 
 class StubBindingTests(unittest.TestCase):

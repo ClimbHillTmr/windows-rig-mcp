@@ -257,7 +257,7 @@ def probe_liveness(host: str, port: int, path: str, timeout: float,
         conn.close()
 
 
-RIG_GATEWAY_TOOLS = "host_status,system_info,list_processes,list_directory,read_file"
+RIG_GATEWAY_TOOLS = "host_status,system_info,list_processes,list_directory,read_file,health"
 RIG_TIER2_TOOLS = (RIG_GATEWAY_TOOLS + ",capture_screen,write_file,make_directory,"
                    "move_path,delete_path,transfer_in,transfer_out")
 RIG_TIER3_TOOLS = RIG_TIER2_TOOLS + ",run_command,type_text,press_keys"

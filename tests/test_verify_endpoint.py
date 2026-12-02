@@ -102,7 +102,7 @@ EXTRA_TOOLS = ["GetSystemInfo", "ListProcesses", "FileList", "FileRead"]
 RIG_MCP = r'''
 import json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-TIER1 = ["host_status", "system_info", "list_processes", "list_directory", "read_file"]
+TIER1 = ["host_status", "system_info", "list_processes", "list_directory", "read_file", "health"]
 TOOLS = [{"name": n, "description": n, "inputSchema": {"type": "object"}} for n in TIER1]
 MARKER = "channel-marker-8f21a4"
 class H(BaseHTTPRequestHandler):
@@ -142,8 +142,8 @@ class H(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 '''
 
-RIG_LEAKY = RIG_MCP.replace('TIER1 = ["host_status", "system_info", "list_processes", "list_directory", "read_file"]',
-                            'TIER1 = ["host_status", "system_info", "list_processes", "list_directory", "read_file", "write_file"]')
+RIG_LEAKY = RIG_MCP.replace('TIER1 = ["host_status", "system_info", "list_processes", "list_directory", "read_file", "health"]',
+                            'TIER1 = ["host_status", "system_info", "list_processes", "list_directory", "read_file", "health", "write_file"]')
 
 
 def free_port() -> int:

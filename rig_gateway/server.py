@@ -10,13 +10,12 @@ default is the smallest useful one:
   tier2 (opt-in)    screenshot, file write/transfer, directory create/rename/delete
   tier3 (opt-in)    command execution, keystroke injection
 
-Writes are confined to a single configured root (RIG_SANDBOX_ROOT) by
+File-tool writes are confined to a single configured root (RIG_SANDBOX_ROOT) by
 ``pathpolicy``; keystroke and command tiers are refused entirely unless the
 operator both enables them and sets RIG_ALLOW_TIER3=1, because they are the
 tools that can reach a machine's real control software.
 
-Tool annotations carry the same tier information, so a client can show the risk
-before the operator clicks.
+The advertised inventory is built from the selected tiers at startup.
 """
 from __future__ import annotations
 
@@ -29,9 +28,11 @@ from typing import Any
 
 try:
     from mcp.server.fastmcp import FastMCP
-except ImportError:  # mcp 1.x
+except ImportError:  # mcp 2.x
     from mcp.server.mcpserver import MCPServer as FastMCP  # type: ignore
 
+from . import __version__, runtime
+from .context import identity
 from .pathpolicy import (
     PathDenied,
     active_root,
@@ -39,13 +40,6 @@ from .pathpolicy import (
     resolve_read_path,
     resolve_write_path,
 )
-
-TIER1 = {"host_status", "list_processes", "system_info", "list_directory", "read_file"}
-TIER2 = TIER1 | {"capture_screen", "write_file", "delete_path", "make_directory", "move_path",
-                 "transfer_out", "transfer_in"}
-TIER3 = TIER2 | {"run_command", "type_text", "press_keys"}
-
-mcp = FastMCP("rig-gateway")
 
 
 def _tool_error_base() -> type[BaseException]:
@@ -103,9 +97,161 @@ def _write(path: str) -> str:
         raise Denied(str(exc)) from exc
 
 
+def _require_interactive(what: str) -> dict[str, Any]:
+    """Refuse a desktop tool in a session that has no visible window station.
+
+    The alternative is what used to happen: the tool runs, pyautogui fails
+    somewhere deeper, or -- worse -- a vendor API succeeds against the wrong
+    user's devices. Naming the session here turns that into a directive.
+    """
+    ident = identity()
+    if not ident.get("interactive"):
+        raise Denied(
+            f"SESSION_NOT_INTERACTIVE: {what} needs an interactive desktop. This server "
+            f"runs as {ident.get('user')} in session {ident.get('session_id')} "
+            f"({ident.get('session_name') or 'unnamed'}, {ident.get('session_state') or 'unknown'}), "
+            "where no visible window station exists. Start the gateway from a logged-on user "
+            "session (Logon autostart), not from a boot-time service task; screenshots, "
+            "keystrokes and per-user devices are unavailable in this session.")
+    return ident
+
+
+def _default_printer() -> str | None:
+    """The current user's default printer, from their own profile.
+
+    Deliberately HKCU: the default is per-user, which is why a boot-time SYSTEM
+    gateway and an admin desktop can disagree about it.
+    """
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows NT\CurrentVersion\Windows") as key:
+            value, _ = winreg.QueryValueEx(key, "Device")
+    except OSError:
+        return None
+    name = str(value).split(",")[0].strip()
+    return name or None
+
+
+def _desktop_health(ident: dict[str, Any]) -> dict[str, Any]:
+    health: dict[str, Any] = {
+        "interactive_desktop": bool(ident.get("interactive")),
+        "spooler": None,
+        "default_printer": None,
+    }
+    if os.name == "nt":
+        try:
+            import psutil
+
+            health["spooler"] = psutil.win_service_get("Spooler").status()
+        except Exception as exc:  # noqa: BLE001 - report the gap, do not hide it
+            health["spooler"] = f"unavailable: {type(exc).__name__}"
+        health["default_printer"] = _default_printer()
+    return health
+
+
+_AUTOSTART_SCOPES = {"startup": "boot", "logon": "logon"}
+
+
+def _mode_block(ident: dict[str, Any]) -> dict[str, Any]:
+    """How this instance was started. Manual, boot-time or logon-time.
+
+    The mode is set by the runner (Run-Task.ps1), because the process itself
+    cannot see which scheduled-task trigger fired. Reporting it next to the
+    session is what makes "the service is up" and "the service can do desktops"
+    two different statements.
+    """
+    autostart = os.environ.get("RIG_AUTOSTART_MODE", "").strip().lower()
+    scope = _AUTOSTART_SCOPES.get(autostart, "manual")
+    block: dict[str, Any] = {
+        "autostart": autostart or "manual",
+        "scope": scope,
+        "task": os.environ.get("RIG_AUTOSTART_TASK", "").strip() or None,
+        "desktop": "interactive" if ident.get("interactive") else "non-interactive",
+    }
+    if scope == "boot" and not ident.get("interactive"):
+        block["warning"] = (
+            "started by a boot-time task in a non-interactive session: screenshots, "
+            "keystrokes and per-user printer context are unavailable")
+    return block
+
+
+def _runtime_block() -> dict[str, Any]:
+    payload = runtime.read() or {}
+    state = runtime.status()
+    return {
+        "pid": os.getpid(),
+        "started_at": payload.get("started_at"),
+        "bind": {"host": payload.get("host"), "port": payload.get("port")},
+        "transport": payload.get("transport"),
+        "manifest": state["path"],
+        "manifest_present": state["present"],
+        "manifest_matches_this_process": state.get("matches_this_process"),
+        "manifest_stale": state.get("stale"),
+    }
+
+
+def _health_block(tiers: dict[str, Any]) -> dict[str, Any]:
+    ident = identity()
+    return {
+        "ok": True,
+        "service": "rig-gateway",
+        "version": __version__,
+        "pid": os.getpid(),
+        "identity": ident,
+        "mode": _mode_block(ident),
+        "runtime": _runtime_block(),
+        "desktop": _desktop_health(ident),
+        "tiers": tiers,
+    }
+
+
+def _register_health_route(server: FastMCP, tiers: dict[str, Any]) -> None:
+    """Expose /healthz beside /mcp when the SDK supports custom routes.
+
+    A client that cannot answer "is this the port and session I think it is"
+    ends up with the weeks-long drift this project already paid for. The tool
+    ``health`` reports the same facts; the HTTP route makes it reachable without
+    an MCP handshake.
+
+    This is optional: an SDK whose custom-route hook has a different shape must
+    not take down the whole server. ``build()`` runs before anything binds, so an
+    exception here is an exception at startup -- the one failure mode where a
+    convenience endpoint costs the entire channel. Ask the installed signature
+    what it accepts, and skip the route rather than guess.
+    """
+    register = getattr(server, "custom_route", None)
+    if register is None:
+        return
+    try:
+        from starlette.responses import JSONResponse
+    except ImportError:
+        return
+
+    async def healthz(_request: Any) -> Any:  # noqa: ANN401 - Starlette Request
+        return JSONResponse(_health_block(tiers))
+
+    import inspect
+
+    kwargs: dict[str, Any] = {"methods": ["GET"]}
+    parameters = inspect.signature(register).parameters
+    if "include_in_schema" in parameters:
+        kwargs["include_in_schema"] = False
+    try:
+        register("/healthz", **kwargs)(healthz)
+    except (TypeError, ValueError) as exc:
+        # Older/customised SDKs may reject keyword arguments or the handler
+        # shape. The MCP `health` tool still reports the same facts; say so
+        # rather than letting a missing route look like a broken server.
+        print(f"healthz route not registered ({type(exc).__name__}: {exc}); "
+              "the health tool still reports the same facts", file=sys.stderr)
+        return
+
+
 # --------------------------------------------------------------------------- tier 1
 
-@mcp.tool()
 def host_status() -> dict:
     """Connectivity and policy self-report. Read-only.
 
@@ -119,7 +265,14 @@ def host_status() -> dict:
 
     from urllib.parse import urlsplit
 
-    result: dict[str, Any] = {"policy": describe_policy()}
+    ident = identity()
+    result: dict[str, Any] = {
+        "policy": describe_policy(),
+        "identity": ident,
+        "mode": _mode_block(ident),
+        "runtime": _runtime_block(),
+        "health": _desktop_health(ident),
+    }
     target = os.environ.get("RIG_SELF_CHECK_URL", "").strip()
     if not target:
         result["note"] = "set RIG_SELF_CHECK_URL to enable the liveness probe"
@@ -166,7 +319,6 @@ def host_status() -> dict:
     return result
 
 
-@mcp.tool()
 def system_info() -> dict:
     """OS, CPU, memory, disk and uptime of the host. Read-only."""
     import platform
@@ -186,7 +338,6 @@ def system_info() -> dict:
     }
 
 
-@mcp.tool()
 def list_processes(limit: int = 25, sort_by: str = "memory") -> dict:
     """Running processes, heaviest first. Read-only. sort_by: memory|cpu|name."""
     import psutil
@@ -208,7 +359,6 @@ def list_processes(limit: int = 25, sort_by: str = "memory") -> dict:
     return {"total": len(procs), "returned": min(limit, len(procs)), "processes": sorted(procs, key=key)[:limit]}
 
 
-@mcp.tool()
 def list_directory(path: str = "C:\\", show_hidden: bool = False) -> dict:
     """List a remote directory. Read-only; not restricted to the sandbox root."""
     target = resolve_read_path(path)
@@ -232,7 +382,6 @@ def list_directory(path: str = "C:\\", show_hidden: bool = False) -> dict:
     return {"path": target, "count": len(entries), "entries": entries}
 
 
-@mcp.tool()
 def read_file(path: str, encoding: str = "utf-8", max_chars: int = 100_000) -> dict:
     """Read a remote text file. Read-only, unrestricted.
 
@@ -256,9 +405,8 @@ def read_file(path: str, encoding: str = "utf-8", max_chars: int = 100_000) -> d
 
 # --------------------------------------------------------------------------- tier 2
 
-@mcp.tool()
 def capture_screen(quality: int = 70, monitor: int = 1) -> dict:
-    """Screenshot the host desktop. Returns base64 JPEG plus the window list.
+    """Screenshot the host desktop. Returns a base64 JPEG and image dimensions.
 
     **Captures the active display only.** ``monitor`` is validated and reported
     but not yet honoured: multi-monitor capture is unimplemented, so this
@@ -274,6 +422,7 @@ def capture_screen(quality: int = 70, monitor: int = 1) -> dict:
             f"monitor={monitor} was requested but only the active display is captured. "
             "Multi-monitor capture is not implemented; pass monitor=1 or ask for it "
             "to be added rather than receiving the wrong monitor's frame silently.")
+    _require_interactive("capture_screen")
     try:
         import pyautogui
     except ImportError as exc:
@@ -291,7 +440,6 @@ def capture_screen(quality: int = 70, monitor: int = 1) -> dict:
             "size": list(image.size), "image_base64": base64.b64encode(buf.getvalue()).decode()}
 
 
-@mcp.tool()
 def write_file(path: str, content: str, encoding: str = "utf-8", overwrite: bool = False) -> dict:
     """Write a text file. **Confined to the sandbox root.**
 
@@ -321,7 +469,6 @@ def write_file(path: str, content: str, encoding: str = "utf-8", overwrite: bool
     return {"path": resolved, "bytes": len(content.encode(encoding)), "overwrote": existed}
 
 
-@mcp.tool()
 def make_directory(path: str) -> dict:
     """Create a directory. **Confined to the sandbox root.** No overwrites."""
     resolved = _write(path)
@@ -333,7 +480,6 @@ def make_directory(path: str) -> dict:
     return {"path": resolved, "created": True}
 
 
-@mcp.tool()
 def move_path(source: str, destination: str) -> dict:
     """Move or rename. **Both endpoints confined to the sandbox root.**"""
     src, dst = _write(source), _write(destination)
@@ -343,7 +489,6 @@ def move_path(source: str, destination: str) -> dict:
     return {"from": src, "to": dst, "moved": True}
 
 
-@mcp.tool()
 def delete_path(path: str, recursive: bool = False) -> dict:
     """Delete a file or directory. **Confined to the sandbox root.** Irreversible.
 
@@ -365,7 +510,6 @@ def delete_path(path: str, recursive: bool = False) -> dict:
     return {"path": p, "deleted": "file"}
 
 
-@mcp.tool()
 def transfer_out(remote_path: str, local_path: str) -> dict:
     """Copy a file out of the host, into the sandbox. **Destination confined.**
 
@@ -374,34 +518,77 @@ def transfer_out(remote_path: str, local_path: str) -> dict:
     therefore a write like any other and is confined to the sandbox root --
     reading is unrestricted, writing is not, and a copy is a write at one end.
     """
-    src = resolve_read_path(remote_path)
-    dst = _write(local_path)
-    import shutil
-
-    shutil.copy2(src, dst)
-    return {"from": src, "to": dst, "bytes": os.path.getsize(dst)}
+    return _copy_to_sandbox(remote_path, local_path)
 
 
-@mcp.tool()
 def transfer_in(local_path: str, remote_path: str) -> dict:
     """Copy a file into the sandbox from elsewhere on the host.
 
     Same rule as transfer_out, mirrored: the read side is unrestricted, the
     write side is confined to the sandbox root.
     """
-    src = resolve_read_path(local_path)
-    dst = _write(remote_path)
+    return _copy_to_sandbox(local_path, remote_path)
+
+
+def _copy_to_sandbox(source: str, destination: str) -> dict:
     import shutil
 
+    src = resolve_read_path(source)
+    dst = _write(destination)
+    if os.path.isdir(dst):
+        # copy2 implicitly appends the source name to a directory destination.
+        dst = _write(os.path.join(dst, os.path.basename(src)))
+        if os.path.isdir(dst):
+            raise IsADirectoryError(dst)
     shutil.copy2(src, dst)
     return {"from": src, "to": dst, "bytes": os.path.getsize(dst)}
 
 
 # --------------------------------------------------------------------------- tier 3
 
-@mcp.tool()
-def run_command(command: str, timeout_s: int = 60) -> dict:
-    """Execute a shell command on the host. **Tier 3 -- can reach anything.**
+def _kill_command_tree(proc: Any) -> list[int]:
+    """Kill only this command's observed tree; bound reaping to one second.
+
+    Descendants that detached before discovery cannot be proved terminated.
+    Returning [] therefore describes the observed tree only.
+    """
+    import psutil
+
+    try:
+        parent = psutil.Process(proc.pid)
+        children = parent.children(recursive=True)
+    except psutil.NoSuchProcess:
+        return []
+    except psutil.AccessDenied:
+        proc.kill()
+        return [proc.pid]  # descendant inventory is unavailable
+    targets = list(reversed(children)) + [parent]
+    for target in targets:
+        try:
+            target.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    _, alive = psutil.wait_procs(targets, timeout=1)
+    return [target.pid for target in alive]
+
+
+def _command_output_tail(stream: Any) -> tuple[str, bool]:
+    """Read a bounded byte tail; malformed native output must not hide results."""
+    import locale
+
+    size = stream.seek(0, os.SEEK_END)
+    stream.seek(max(0, size - 32_000))
+    text = stream.read(min(size, 32_000)).decode(locale.getpreferredencoding(False), errors="replace")
+    return text[-8000:], size > 32_000 or len(text) > 8000
+
+
+def run_command(command: str, timeout_s: int | None = None, timeout: int | None = None) -> dict:
+    """Execute a noninteractive shell command. **Tier 3 -- can reach anything.**
+
+    timeout_s defaults to 60 seconds; timeout is a compatibility alias. Conflicting
+    values are refused. Timeout returns timed_out=true and partial output after
+    bounded cleanup of the observed command tree. Detached descendants may survive.
+    A successful shell exit does not prove that a background application is ready.
 
     Refused unless the operator enabled tier 3 on both ends. This is the tool
     that can drive a machine's real control software; treat every invocation as
@@ -409,26 +596,56 @@ def run_command(command: str, timeout_s: int = 60) -> dict:
     """
     _require_tier3("run_command")
     import subprocess
+    import tempfile
 
-    proc = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=timeout_s)
+    if timeout_s is not None and timeout is not None and timeout_s != timeout:
+        raise Denied("timeout_s and legacy timeout disagree; supply just timeout_s.")
+    seconds = timeout_s if timeout_s is not None else timeout if timeout is not None else 60
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+        raise Denied("timeout_s must be a positive integer number of seconds.")
+
+    started = time.monotonic()
+    timed_out = False
+    cleanup_pending: list[int] = []
+    # PIPE + subprocess.run is unsafe here on Windows: after killing cmd.exe,
+    # run() calls communicate() WITHOUT a timeout. Any descendant holding the
+    # inherited pipe open prevents EOF forever. Files need no EOF/drain threads.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(command, shell=True, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=err)
+        try:
+            proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            cleanup_pending = _kill_command_tree(proc)
+            proc.poll()  # bounded, unlike Popen.__exit__ or an unbounded wait()
+        except BaseException:
+            _kill_command_tree(proc)
+            raise
+        stdout, stdout_truncated = _command_output_tail(out)
+        stderr, stderr_truncated = _command_output_tail(err)
     return {"command": command, "returncode": proc.returncode,
-            "stdout": proc.stdout[-8000:], "stderr": proc.stderr[-8000:]}
+            "stdout": stdout, "stderr": stderr, "timed_out": timed_out,
+            "timeout_s": seconds, "elapsed_s": round(time.monotonic() - started, 3),
+            "stdout_truncated": stdout_truncated, "stderr_truncated": stderr_truncated,
+            "cleanup_pending_pids": cleanup_pending,
+            "cleanup_scope": "observed_process_tree" if timed_out else "not_required"}
 
 
-@mcp.tool()
 def type_text(text: str) -> dict:
     """Type text into the host's foreground window. **Tier 3.**"""
     _require_tier3("type_text")
+    _require_interactive("type_text")
     import pyautogui
 
     pyautogui.typewrite(text, interval=0.02)
     return {"typed": len(text)}
 
 
-@mcp.tool()
 def press_keys(keys: str) -> dict:
     """Press key chords on the host, e.g. 'win,r'. **Tier 3.**"""
     _require_tier3("press_keys")
+    _require_interactive("press_keys")
     import pyautogui
 
     pyautogui.hotkey(*[k.strip() for k in keys.split(",") if k.strip()])
@@ -436,23 +653,35 @@ def press_keys(keys: str) -> dict:
 
 
 def build(enable_tier2: bool, enable_tier3: bool) -> FastMCP:
-    """Remove the tools the operator did not ask for, so the client cannot call them.
+    """Register only the selected cumulative tiers on an independent server."""
+    server = FastMCP("rig-gateway")
+    tiers = {"tier1": True,
+             "tier2": bool(enable_tier2 or enable_tier3),
+             "tier3": bool(enable_tier3)}
 
-    Removal is one-way: a tool dropped here is not restored by a later call.
-    All registrations happen at import, so build() must be called exactly once,
-    before run(). Calling it twice with different tiers cannot resurrect a tool.
-    """
-    enabled = set(TIER1)
-    if enable_tier2:
-        enabled |= TIER2
+    def health() -> dict:
+        """Liveness, identity, session, mode and tier inventory. Read-only.
+
+        Answer "who and where am I" without a shell: the facts that used to take
+        four commands to assemble, and that were invisible while a printer API
+        failed for a session the client never knew about.
+        """
+        return _health_block(tiers)
+
+    tools = [host_status, system_info, list_processes, list_directory, read_file, health]
+    if enable_tier2 or enable_tier3:
+        tools.extend((capture_screen, write_file, make_directory, move_path, delete_path,
+                      transfer_in, transfer_out))
     if enable_tier3:
-        enabled |= TIER3
-    manager = getattr(mcp, "_tool_manager", None)
-    tools = getattr(manager, "_tools", None) if manager else None
-    if isinstance(tools, dict):
-        for name in [n for n in tools if n not in enabled]:
-            tools.pop(name, None)
-    return mcp
+        tools.extend((run_command, type_text, press_keys))
+    for tool in tools:
+        server.add_tool(tool)
+    _register_health_route(server, tiers)
+    return server
+
+
+# Existing deployment probes import this read-only entry point.
+mcp = build(False, False)
 
 
 def resolve_http_binding(run_callable: Any) -> str:
@@ -498,22 +727,38 @@ def main() -> None:
                     help="command execution and keystroke injection (needs RIG_ALLOW_TIER3=1 too)")
     args = ap.parse_args()
 
-    if not active_root():
-        print("WARNING: RIG_SANDBOX_ROOT is unset. Reads work; every write will be refused.",
+    tiers = {"tier1": True,
+             "tier2": bool(args.enable_tier2 or args.enable_tier3),
+             "tier3": bool(args.enable_tier3)}
+    ident = identity()
+    started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
+    # Written before binding: a record that exists even when the bind fails is a
+    # record of the attempt. Binding later rewrites it with the real endpoint.
+    manifest = runtime.write(
+        host=args.host if args.transport != "stdio" else None,
+        port=args.port if args.transport != "stdio" else None,
+        transport=args.transport, tiers=tiers, started_at=started_at, identity=ident)
+    print(
+        f"rig-gateway {__version__}: {ident.get('user')} session {ident.get('session_id')} "
+        f"({ident.get('session_name')}, interactive={ident.get('interactive')}); "
+        f"manifest {manifest}", file=sys.stderr)
+
+    if (args.enable_tier2 or args.enable_tier3) and not active_root():
+        print("WARNING: RIG_SANDBOX_ROOT is unset. File-tool writes require a sandbox root.",
               file=sys.stderr)
 
-    build(args.enable_tier2, args.enable_tier3)
+    server = build(args.enable_tier2, args.enable_tier3)
     if args.transport == "stdio":
-        mcp.run(transport="stdio")
+        server.run(transport="stdio")
         return
 
     # FastMCP's API for binding host/port differs across versions. Ask the real
     # signature which form this version takes, and say which path was taken --
     # silently guessing is how a wrong assumption survives to the next user.
-    how = resolve_http_binding(mcp.run)
+    how = resolve_http_binding(server.run)
     print(f"binding {args.host}:{args.port} via run({how})", file=sys.stderr)
     if how == "kwargs":
-        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+        server.run(transport="streamable-http", host=args.host, port=args.port)
         return
 
     # Last resort for a version that accepts neither: set the Settings fields.
@@ -523,7 +768,7 @@ def main() -> None:
     failures = []
     for attr, value in (("host", args.host), ("port", args.port)):
         try:
-            setattr(mcp.settings, attr, value)
+            setattr(server.settings, attr, value)
         except Exception as exc:  # noqa: BLE001
             failures.append(f"settings.{attr} = {value!r}: {exc}")
     if failures:
@@ -532,7 +777,7 @@ def main() -> None:
             + "\n  ".join(failures)
             + "\nPass --host/--port to run(), or pin a FastMCP version that "
               "supports them.")
-    mcp.run(transport="streamable-http")
+    server.run(transport="streamable-http")
 
 
 if __name__ == "__main__":

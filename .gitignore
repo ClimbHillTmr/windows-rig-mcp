@@ -9,5 +9,12 @@ dist/
 
 # local-only deployment presets (real hostnames/addresses) - never commit
 deploy/Deploy-Local-*.ps1
+deploy/Deploy-Local-*.cmd
+deploy/oneclick.settings.ps1
+deploy/oneclick.settings.psd1
+
+# one-off recovery launcher, pinned to this rig's tailnet address
+deploy/Recover-RigGateway.cmd
+deploy/Recover-RigGateway.ps1
 
 /rig-connection.json

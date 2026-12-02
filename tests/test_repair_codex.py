@@ -13,7 +13,8 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/rig-remote-ops/scripts/repair_codex.py"
-NAMES = ["host_status", "system_info", "list_processes", "list_directory", "read_file"]
+NAMES = ["host_status", "system_info", "list_processes", "list_directory", "read_file",
+         "health"]
 
 
 class Gateway(BaseHTTPRequestHandler):

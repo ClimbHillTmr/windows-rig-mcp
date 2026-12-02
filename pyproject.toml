@@ -20,13 +20,12 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 
-# Core stays light: the read-only tier needs nothing but psutil.
-dependencies = ["psutil>=5.9"]
+dependencies = ["psutil>=5.9", "mcp>=1.0"]
 
 [project.optional-dependencies]
 screen = ["pillow>=10.0", "pyautogui>=0.9.54"]
-mcp = ["mcp>=1.0"]
-all = ["pillow>=10.0", "pyautogui>=0.9.54", "mcp>=1.0"]
+mcp = []  # Keep the extra for existing install commands.
+all = ["pillow>=10.0", "pyautogui>=0.9.54"]
 
 [project.urls]
 Repository = "https://github.com/ClimbHillTmr/windows-rig-mcp"

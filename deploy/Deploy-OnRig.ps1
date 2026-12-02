@@ -21,7 +21,8 @@
          the client is indistinguishable from a network fault -- so it is worth
          catching where the operator can see it.
 
-    Writes nothing outside this directory. The sandbox root is created under it.
+    Writes nothing outside this directory, except an explicit -ClientConfigOut.
+    The sandbox root is created under it.
 #>
 param(
     [string]$Root = $PSScriptRoot,
@@ -30,7 +31,8 @@ param(
     [switch]$EnableTier2,
     [switch]$EnableTier3,
     [switch]$SkipVerify,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [string]$ClientConfigOut
 )
 
 Set-StrictMode -Version Latest
@@ -40,9 +42,11 @@ $ErrorActionPreference = 'Stop'
 # means -- a size check alone would pass on corrupted-but-same-length content.
 $Expected = @{
     'rig_gateway\__init__.py'    = '735697d4248f4ea2cb3b3fa123e32c5324401ecf9efb49d79382fb74283a1b9a'
-    'rig_gateway\pathpolicy.py'  = 'a53d7aaf13892b270476cddba5640b3ae3b35b797d641d5a0e932eb3c1ef1b79'
-    'rig_gateway\server.py'      = '87b68a056d452d161ceb95e7aa3aa265fa15da5aaca7597ddf023fcfa04858f1'
-    'pyproject.toml'             = '4e3202ea26381829d23ec9db134928ae7322d66ba59f84657f2a22791aeb2132'
+    'rig_gateway\pathpolicy.py'  = '2a8792d026077c06b66d1af6b78797df3cb2eef525ffec75f45d6669e7e40e79'
+    'rig_gateway\server.py'      = '49b9aca4bbb55475d2b861f64e22a03c8a7e47eee728802327a2deb42020bd75'
+    'rig_gateway\context.py'     = 'fc1f9292bfa00f4decd64cb72c23f213a73fd3608347bf5a7a014ae3b3c4f0b9'
+    'rig_gateway\runtime.py'     = 'f93c17e6cb840fb1e3b3e288a924a7827e991756b54c97bef126e079a37b3f55'
+    'pyproject.toml'             = '0ea15f9bce9d42750f173133f29969589b1f4398cd92cdde6a1902d32691960b'
 }
 
 $fail = @()
@@ -126,6 +130,8 @@ Write-Host '=== pre-flight ==='
 # deploy to "the rig" is only meaningful if we can name the host we reached --
 # an assertion on a hostname we never read back proves nothing.
 Write-Host ("  hostname: {0}" -f $env:COMPUTERNAME)
+Write-Host ("  running as: {0} (session {1})" -f `
+    [System.Security.Principal.WindowsIdentity]::GetCurrent().Name, (Get-Process -Id $PID).SessionId)
 $v4 = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
       Where-Object { $_.IPAddress -notlike '127.*' } |
       Select-Object -ExpandProperty IPAddress
@@ -160,6 +166,18 @@ sys.exit(0 if how == 'kwargs' else 2)
 # Single-line throw on purpose: multi-line string concatenation inside throw()
 # is what broke an earlier version of this tooling at parse time.
 if ($LASTEXITCODE -ne 0) { throw 'This rig_gateway cannot bind host/port via run(): it would fall back to Settings and exit without listening. The uploaded server.py is not the fixed one.' }
+
+# The client's URL is derived from what this run actually binds. Printing it
+# here is how a hand-edited client config stops drifting from the server's port.
+$mcpUrl = "http://${BindIp}:${Port}/mcp"
+$clientConfig = @{ mcpServers = @{ 'rig-gateway' = @{ type = 'http'; url = $mcpUrl } } } |
+    ConvertTo-Json -Compress -Depth 4
+Write-Host "  MCP endpoint: $mcpUrl"
+Write-Host "  client config: $clientConfig"
+if ($ClientConfigOut) {
+    $clientConfig | Set-Content -LiteralPath $ClientConfigOut -Encoding utf8
+    Write-Host "  client config written: $ClientConfigOut"
+}
 
 $sandbox = Join-Path $Root 'sandbox'
 if (-not (Test-Path -LiteralPath $sandbox)) { New-Item -ItemType Directory -Path $sandbox | Out-Null }
@@ -196,8 +214,8 @@ Write-Host "=== starting rig-gateway on http://${BindIp}:${Port}/mcp ==="
 
 # Tier selection is an explicit operator choice, not a default. Tier 2 adds
 # confined write tools; tier 3 adds command execution and keystroke injection
-# and additionally requires RIG_ALLOW_TIER3=1 in the server environment, so a
-# bare -EnableTier3 cannot arm it by accident.
+# and requires RIG_ALLOW_TIER3=1 in the server environment. This wrapper sets
+# that second key when the operator explicitly selects -EnableTier3.
 $launchArgs = @('-m', 'rig_gateway.server', '--transport', 'streamable-http',
                 '--host', $BindIp, '--port', "$Port")
 if ($EnableTier3) {
@@ -214,3 +232,4 @@ if ($EnableTier3) {
 # tailnet address means every device on that tailnet can reach it.
 $env:PYTHONPATH = "$Root;$env:PYTHONPATH"
 & $py @launchArgs
+exit $LASTEXITCODE
