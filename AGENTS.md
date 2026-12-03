@@ -9,7 +9,7 @@ Self-hosted MCP server (`rig_gateway/`) and operating skill (`skills/rig-remote-
 - **Companion Skill**: `skills/rig-remote-ops/SKILL.md` defines the deployment sequence, verification ladder, and operational safety discipline.
 
 ## 2. Track 5 Redlines (Rule 40 & Rule 41)
-- **Rule 40 (Remote Rig Write Confinement)**: On the industrial target rig (`340856667` / `DESKTOP-AE2K3NN`), `RIG_SANDBOX_ROOT` and all remote writes **MUST** be confined to `C:\Users\admin\Desktop\TestSim` (or `测试软件`, never Desktop root).
+- **Rule 40 (Remote Rig Write Confinement)**: On the industrial target rig (`340856667` / `DESKTOP-AE2K3NN`), `RIG_SANDBOX_ROOT` and all remote writes **MUST** be confined to `C:\Users\admin\Desktop\TestSim` (or `测试软件`, never Desktop root). This is a site-specific policy for that rig: it constrains the sandbox and MCP-driven remote writes, not the gateway installation directory. Install the gateway in an owner-approved application directory and pass the approved sandbox explicitly (`-SandboxRoot` / `RIG_SANDBOX_ROOT`).
 - **Rule 41 (Channel Mutual Exclusivity)**: When used alongside `awesun-rig`, `file` and `desktop` sessions are mutually exclusive; always close one before opening the other.
 - **Hardware Safety Interlock**: Never use Tier 3 commands to modify Delta EtherCAT servo parameters, actuate axes, or fire printheads without explicit human authorization (`INKJET_NO_HARDWARE=1`).
 

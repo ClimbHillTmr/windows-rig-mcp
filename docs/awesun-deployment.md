@@ -2,7 +2,7 @@
 
 本指南描述当前实际采用的流程：**AweSun 负责首次上传、桌面启动及故障恢复；rig-gateway 启动后，MCP 客户端通过私有网络直接连接它。** AweSun 文件传输不是 rig-gateway 的工具。目标机不需要安装 Git。
 
-以下 `C:\approved\gateway`、`<TAILNET_IP>`、`<PORT>` 均为示例或占位符，不代表任何实际设备。现场工业设备的部署目录、文件和日志须在获准的 TestSim（或“测试软件”）目录内，端口须未被占用。真实设备名、地址、凭据及启动预设应保留在私有配置中；不要提交到公开仓库。`.gitignore` 只是防误加保护，`git add -f` 仍能绕过它。
+以下 `C:\approved\gateway`、`<TAILNET_IP>`、`<PORT>` 均为示例或占位符，不代表任何实际设备。本文针对工业真机 `DESKTOP-AE2K3NN`。该机的 site policy 是：`RIG_SANDBOX_ROOT` 和所有 MCP 远端写入必须落在获准的 TestSim（或“测试软件”）目录内，不能是 Desktop 根；程序安装目录、日志和备份按机主批准的位置放置，不必放进沙箱目录（下文示例放在 TestSim 下）。端口须未被占用。真实设备名、地址、凭据及启动预设应保留在私有配置中；不要提交到公开仓库。`.gitignore` 只是防误加保护，`git add -f` 仍能绕过它。
 
 ## 1. 准备两条通道
 
@@ -15,7 +15,7 @@
 
 ## 2. 用 AweSun 上传部署文件
 
-在目标的批准目录下建立独立部署目录（例如 TestSim 下的 gateway 子目录），保留以下布局：
+在机主批准的位置建立独立部署目录（本文示例放在 TestSim 下的 gateway 子目录），保留以下布局：
 
 ```text
 C:\approved\gateway\
@@ -28,10 +28,10 @@ C:\approved\gateway\
     runtime.py            <- 运行清单，启动时写入
     server.py
   .venv\                <- 如使用，在目标机创建
-  sandbox\              <- 脚本启动时自动创建
+  (沙箱目录)            <- -SandboxRoot 指定的批准目录，通常不在安装目录内
 ```
 
-用 AweSun 文件插件上传；本地文件名与目标文件名保持一致。上传后列出目标父目录，核对文件名和字节数。**字节数只是初检**：随后运行 `-VerifyOnly`，逐个校验脚本中记录的 SHA-256。若源码变更，发布者必须同步更新部署脚本的预期哈希；不要用 `-SkipVerify` 掩盖不匹配。
+用 AweSun 文件插件上传；本地文件名与目标文件名保持一致。上传后列出目标父目录，核对文件名和字节数。**字节数只是初检**：发布包带有构建时生成的 `manifest.sha256`，随后运行 `-VerifyOnly` 按清单校验；源码检出没有清单时以发布 ZIP 的 `SHA256SUMS.txt` 为完整性边界。不要用 `-SkipVerify` 掩盖不匹配。
 
 ## 3. 创建启动包装器，通过 AweSun 执行
 

@@ -372,9 +372,32 @@ if (-not $bind) { throw 'No private IPv4 address was found. Pass -BindIp explici
 $port = if ($Port -gt 0) { $Port } elseif ($existing -and $existing.Port -gt 0) { $existing.Port } else { 8099 }
 $tier = if ($Tier -gt 0) { $Tier } elseif ($existing -and $existing.Tier -gt 0) { $existing.Tier } else { 1 }
 $mode = if ($Mode) { $Mode } elseif ($existing -and $existing.Mode) { $existing.Mode } else { 'Logon' }
-$sandbox = if ($SandboxRoot) { $SandboxRoot }
-           elseif ($existing -and $existing.SandboxRoot) { $existing.SandboxRoot }
-           else { Join-Path $target 'sandbox' }
+
+# A write tier must never inherit the installation directory by accident. Reuse
+# a sandbox only when the existing deployment recorded one at the same tier;
+# otherwise the operator names the owner-approved directory explicitly.
+$recordedSandbox = if ($existing -and $existing.Manifest) {
+    [string](Get-RigField $existing.Manifest 'sandbox_root' '')
+} else { '' }
+if ($recordedSandbox -and -not [IO.Path]::IsPathRooted($recordedSandbox)) {
+    $recordedSandbox = ''
+}
+if ($SandboxRoot) {
+    if (-not [IO.Path]::IsPathRooted($SandboxRoot)) {
+        throw '-SandboxRoot must be an absolute path.'
+    }
+    $sandbox = $SandboxRoot
+} elseif ($tier -ge 2) {
+    if ($existing -and $existing.Tier -ge 2 -and $recordedSandbox) {
+        $sandbox = $recordedSandbox
+    } else {
+        throw 'Tier 2/3 requires -SandboxRoot. Pass the owner-approved absolute directory; the installer will not use the deployment directory as a sandbox.'
+    }
+} elseif ($recordedSandbox) {
+    $sandbox = $recordedSandbox
+} else {
+    $sandbox = Join-Path $target 'sandbox'
+}
 
 $tier3Authorized = $AllowTier3.IsPresent -or ($existing -and $existing.Tier -eq 3)
 if ($tier -eq 3 -and -not $tier3Authorized) {

@@ -19,10 +19,10 @@ Windows Rig MCP 是一个自托管的 MCP 服务，让 Codex 和 Claude Code 通
 **目标机。** 入口准备 Tailscale 和 Python，创建虚拟环境、安装网关、注册**唯一的** `rig-gateway` 登录任务并立即启动 **Tier 1，只读**。已有部署时，`Setup-Host.cmd` 执行带备份和失败回滚的升级，并自动迁移旧的 `rig-gateway-user` / `rig-gateway-logon` 任务。默认端口为 `8099`；端口被其他监听占用时会提示处理。需要指定端口、权限或启动方式时，从仓库根目录运行：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File deploy/Setup-Windows.ps1 -Role Host -Port 8100 -Tier 2 -SandboxRoot 'C:\Users\admin\Desktop\TestSim'
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/Setup-Windows.ps1 -Role Host -Port 8100 -Tier 2 -SandboxRoot '<批准目录>'
 ```
 
-Tier 3 还必须显式传入 `-AllowTier3`；这是命令执行和键盘输入的第二把钥匙。`-Mode Startup` 使用 SYSTEM 开机任务，需要管理员终端，且没有交互桌面。`-NoTailscale -BindIp <私网IPv4>` 可改用局域网或其他 VPN。
+Tier 2/3 新安装必须显式传入 `-SandboxRoot`；升级已有 Tier 2/3 部署时复用 `deployment.json` 中记录的沙箱。安装器不会默认把部署目录当沙箱；程序安装目录可以放在机主批准的应用目录，不需要与沙箱相同。Tier 3 还必须显式传入 `-AllowTier3`；这是命令执行和键盘输入的第二把钥匙。`-Mode Startup` 使用 SYSTEM 开机任务，需要管理员终端，且没有交互桌面。`-NoTailscale -BindIp <私网IPv4>` 可改用局域网或其他 VPN。工业真机 `DESKTOP-AE2K3NN` 的批准沙箱是 `C:\Users\admin\Desktop\TestSim`（或 `测试软件`）；这是该机的 site policy，不是通用默认。
 
 **使用机。** 目标机生成的 `rig-connection.json` 可以私下传递，也可以直接复制窗口中的 `rig1:` 连接码。入口准备 Tailscale、Python 和所选客户端 CLI；配置前核对 Windows 主机名、完整工具清单和沙箱。Codex 会建立新连接核对工具；Claude Code 会检查实际 URL 和 `Connected` 状态；第三项只打印通用 MCP 配置，便于其他客户端手动接入。客户端账号登录按应用提示完成。连接局域网或其他 VPN 地址时同样加 `-NoTailscale`。客户端只拿到连接码时，用 `Doctor.cmd -Role Client -ConnectCode "<连接码>"` 诊断。记录和连接码含私网地址和部署信息，请通过可信渠道传递。
 

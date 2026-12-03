@@ -33,6 +33,9 @@ $ErrorActionPreference = 'Stop'
 if ($Tier -eq 3 -and -not $AllowTier3) {
     throw 'Tier 3 requires -AllowTier3 in the task action; refusing to run with elevated tools silently.'
 }
+if ($Tier -ge 2 -and -not $SandboxRoot) {
+    throw 'Tier 2/3 requires -SandboxRoot in the task action; refusing to use the deployment directory as a sandbox.'
+}
 if (-not $SandboxRoot) { $SandboxRoot = Join-Path $Root 'sandbox' }
 if (-not (Test-Path -LiteralPath $SandboxRoot)) {
     New-Item -ItemType Directory -Path $SandboxRoot -Force | Out-Null

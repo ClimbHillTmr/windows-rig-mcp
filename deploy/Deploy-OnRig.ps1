@@ -199,6 +199,9 @@ if ($ClientConfigOut) {
     Write-Host "  client config written: $ClientConfigOut"
 }
 
+if (($EnableTier2 -or $EnableTier3) -and -not $SandboxRoot -and -not $env:RIG_SANDBOX_ROOT) {
+    throw 'Tier 2/3 requires -SandboxRoot or RIG_SANDBOX_ROOT; refusing to use the deployment directory as a sandbox.'
+}
 if (-not $SandboxRoot) {
     $SandboxRoot = $env:RIG_SANDBOX_ROOT
 }
