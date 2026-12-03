@@ -6,6 +6,8 @@ Windows Rig MCP 是一个自托管的 MCP 服务，让 Codex 和 Claude Code 通
 
 网关运行在**目标机**，AI 客户端运行在**使用机**。两台电脑可通过 Tailscale 接入，各自双击一个部署入口。安装后的命令和 MCP 连接条目名均为 `rig-gateway`。[完整文档索引](docs/README.md)
 
+> **发布状态**：`main` 已包含统一的一键部署流程。当前最新 Release `v0.1.0` 尚未包含；在新的 `v0.2.0` 发布前，请从 `main` 检出源码，或等待新 Release。
+
 ## 通过 Tailscale 一键接入
 
 在两台电脑上下载并完整解压[Windows 发布包](https://github.com/ClimbHillTmr/windows-rig-mcp/releases/latest/download/rig-gateway-windows.zip)，或使用同一版本的 Git 检出。请长期保留目标机上的安装目录。首次安装需要网络；缺少依赖时脚本通过 Windows 包管理器 WinGet 安装。按窗口提示完成安装授权和 Tailscale 登录。

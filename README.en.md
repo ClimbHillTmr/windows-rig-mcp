@@ -6,6 +6,8 @@ Windows Rig MCP is a self-hosted MCP server that connects Codex and Claude Code 
 
 The **host PC** runs the gateway. The **client PC** runs the AI application. For a Tailscale connection, each PC has its own setup launcher. The installed command and MCP entry are both named `rig-gateway`. [Full documentation index](docs/README.en.md)
 
+> **Release status**: `main` now contains the unified one-click flow. The latest published release, `v0.1.0`, predates it; use a `main` checkout, or wait for the new `v0.2.0` release.
+
 ## One-click setup over Tailscale
 
 Download and extract the [Windows release ZIP](https://github.com/ClimbHillTmr/windows-rig-mcp/releases/latest/download/rig-gateway-windows.zip) on both Windows PCs, or check out the same Git revision. Keep the host folder in its permanent location. First-time setup needs network access and uses WinGet for missing software. Complete any Windows installation prompts and sign in to Tailscale when asked.
