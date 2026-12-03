@@ -6,11 +6,11 @@
 
 ## 真机操作面板
 
-把 [operator-panel 文件夹](../deploy/operator-panel)中的三个文件放在目标机同一目录，双击 `Open-Panel.cmd`。新的一键部署使用当前用户的 `rig-gateway-user` 登录任务。已有现场部署时，面板读取任务计划程序根目录下的 `rig-gateway` 开机任务，从现有 `Run-Task.ps1` 启动参数取得监听地址、端口和权限级别。只有前台进程的部署会显示网关控制不可用。
+把 [operator-panel 文件夹](../deploy/operator-panel)中的三个文件放在目标机同一目录，双击 `Open-Panel.cmd`。当前部署使用唯一的 `rig-gateway` 任务和部署目录中的 `deployment.json`。面板从任务读取地址、端口和 Tier，从清单读取版本，并兼容旧的 `rig-gateway-user` 登录任务。只有前台进程、没有计划任务的部署会显示网关控制不可用。
 
 - **启动连接**会启动已有网关任务。面板显示实际配置的 URL、任务状态和端口监听状态。启动后点“刷新状态”，再从控制端验收 MCP。
 - **启动 Tailscale** 会按需启动已安装的 Windows 服务并请求连接。需要登录时，在真机完成登录。同机回环、可达的受信局域网或其他 VPN 都可以不用 Tailscale。若网关只监听 Tailscale IP，当前 URL 就需要这条网络。
-- **启用 / 关闭开机启动**控制已有的开机触发器。另有登录任务时，面板单独显示其状态；即使关闭开机触发，启用的登录任务仍可在用户登录时启动网关。修改开机触发器需要任务管理权限。打开面板只读取状态。
+- **启用 / 关闭启动**按当前任务类型切换登录或开机触发器。同一部署只保留一个 `rig-gateway` 任务；旧 `rig-gateway-logon` 仅作为兼容状态显示。修改触发器需要任务管理权限。打开面板只读取状态。
 
 ## 远程接入
 
@@ -38,28 +38,30 @@
 ## 没有 Git 的目标机
 
 1. 在控制端从选定的仓库版本取得完整源码包，记录版本和 `Get-FileHash -Algorithm SHA256` 得到的包哈希。传到目标机后核对相同哈希，再解压到机主批准的独立目录。源码根应同时含有 `pyproject.toml`、`README.md` 和 `rig_gateway\`。工业设备使用指定工作目录下的子目录。通过 AweSun 上传时，传输完成后关闭文件通道，再打开桌面通道。
-2. 在解压后的源码根目录按[首次连接](../README.md#首次连接)创建目标机自己的虚拟环境、安装并验证。确认工作正常后，再按上节绑定私网地址。结束前台服务时，在对应窗口按 Ctrl+C。升级时保留原版本目录，从新版本启动，用相同的端点和权限设置再次验收；需要回退时切回原目录。
-3. 若收到的是带固定哈希的部署包，可对照脚本的清单核对文件。下例在包含 `deploy\` 的源码根执行，仅做校验。脚本清单覆盖三个 Python 文件和 `pyproject.toml`；该清单对 LF 和 CRLF 换行敏感，从 GitHub 下载的源码包与部署包可能具有不同的字节哈希。出现不匹配时，对照发布者的原始字节及包版本重新取得匹配的文件。[部署脚本](../deploy/Deploy-OnRig.ps1)
+2. 在解压后的源码根目录按[首次连接](../README.md#首次连接)创建目标机自己的虚拟环境、安装并验证。确认工作正常后，再按上节绑定私网地址。结束前台服务时，在对应窗口按 Ctrl+C。升级优先解压新版本并运行其中的 `Setup-Host.cmd`：它找到原部署后带备份升级，失败自动回滚。手工前台方式仍可保留原版本目录，从新版本启动并用相同端点和权限再次验收；需要回退时切回原目录。
+3. 发布包带有构建时生成的 `manifest.sha256`；安装器会按它校验包内文件。源码检出没有该文件时，以发布 ZIP 的 `SHA256SUMS.txt` 为完整性边界，脚本跳过逐文件校验。下例在源码根执行，仅做校验：
 
    ```powershell
    .\deploy\Deploy-OnRig.ps1 -Root $PWD.Path -VerifyOnly
    ```
 
-若选择部署脚本启动，在同一源码根目录向 `.\deploy\Deploy-OnRig.ps1` 传入 `-Root $PWD.Path`、`-BindIp` 和实际 `-Port`，省略 `-VerifyOnly`。脚本会重新校验文件，建立 `sandbox` 子目录并以前台只读模式启动。不要同时启动首页示例的实例和部署脚本实例占用同一端口。
+若选择部署脚本启动，在同一源码根目录向 `.\deploy\Deploy-OnRig.ps1` 传入 `-Root $PWD.Path`、`-BindIp` 和实际 `-Port`，省略 `-VerifyOnly`。脚本会重新校验包清单，建立 `sandbox` 子目录并以前台只读模式启动。不要同时启动首页示例的实例和部署脚本实例占用同一端口。常规安装、升级和卸载优先使用 `Setup-Host.cmd`；它管理唯一的 `rig-gateway` 任务和 `deployment.json`。
 
 ## 权限设置
 
 | 预期级别 | 如何启动 | 验收与使用边界 |
 |---|---|---|
-| 1 · 5 个工具 | 默认 | 查看主机、系统、进程、目录和文件。读取范围由服务账户决定。 |
-| 2 · 12 个工具 | `--enable-tier2` | 新增写文件、目录操作、目标机内复制和截图。对文件工具开放写入前，在服务进程环境中设置 `RIG_SANDBOX_ROOT` 为已批准的绝对目录。 |
-| 3 · 15 个工具 | `--enable-tier3` | 新增 `run_command`、`type_text`、`press_keys`。实际调用还要求服务端 `RIG_ALLOW_TIER3=1`。Shell 继承服务账户的系统权限。 |
+| 1 · 6 个工具 | 默认 | 查看健康状态、主机、系统、进程、目录和文件。读取范围由服务账户决定。 |
+| 2 · 13 个工具 | `--enable-tier2` | 新增写文件、目录操作、目标机内复制和截图。对文件工具开放写入前，在服务进程环境中设置 `RIG_SANDBOX_ROOT` 为已批准的绝对目录。 |
+| 3 · 16 个工具 | `--enable-tier3` | 新增 `run_command`、`type_text`、`press_keys`。实际调用还要求服务端 `RIG_ALLOW_TIER3=1`。Shell 继承服务账户的系统权限。 |
 
-- **文件。** 用 `host_status` 核对 `policy.sandbox_root`。调用文件工具时写完整路径。`write_file` 覆盖现有文件需调用方传 `overwrite=True` 且服务端设置 `RIG_ALLOW_OVERWRITE=1`。删除目录需显式传 `recursive=True`。`transfer_in` 和 `transfer_out` 都在目标机上复制，跨机器上传或下载二进制文件使用单独的文件传输通道。
+- **文件。** 使用 `Setup-Host.cmd -Tier 2 -SandboxRoot '<批准目录>'` 时，安装器会把该目录写入任务环境；手动启动则设置 `RIG_SANDBOX_ROOT`。用 `host_status` 核对 `policy.sandbox_root`。调用文件工具时写完整路径。`write_file` 覆盖现有文件需调用方传 `overwrite=True` 且服务端设置 `RIG_ALLOW_OVERWRITE=1`。删除目录需显式传 `recursive=True`。`transfer_in` 和 `transfer_out` 都在目标机上复制，跨机器上传或下载二进制文件使用单独的文件传输通道。
 - **桌面。** 在目标机仓库根目录运行 `.\.venv\Scripts\python.exe -m pip install -e ".[all]"` 安装桌面依赖。截图支持活动显示器，按键发往前台窗口，需要已登录、已解锁的交互桌面。多人协作时由一人负责桌面输入。
 - **多人授权。** 同一实例向连接者提供同一套工具。需要隔离权限时，用不同端口分别运行只读和操作员实例，并让网络规则仅向相应用户开放各自的端口。工业设备的轴运动、伺服参数变更和喷头操作须单独获得操作员授权。
 
 ## 故障排查
+
+先运行 `Doctor.cmd`（目标机）或 `Doctor.cmd -Role Client -Record <记录>`；它按任务、监听、HTTP、MCP 清单、日志的顺序报告第一个失败层。
 
 | 第一个失败的环节 | 到哪里查 |
 |---|---|

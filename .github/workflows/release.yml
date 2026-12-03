@@ -23,6 +23,10 @@ jobs:
         run: python -m pytest tests -q
       - name: Exercise Windows panel controls
         run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests/test_operator_panel.ps1
+      - name: Generate and verify the package manifest
+        run: |
+          python deploy/New-PackageManifest.py
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File deploy/Deploy-OnRig.ps1 -Root "$env:GITHUB_WORKSPACE" -VerifyOnly
 
   publish:
     needs: verify
@@ -45,8 +49,17 @@ jobs:
           if not re.fullmatch(r"\d+\.\d+\.\d+", version) or os.environ["TAG"] != f"v{version}":
               raise SystemExit("The release tag must match the version in pyproject.toml.")
           PY
+          python3 deploy/New-PackageManifest.py .
           archive="$RUNNER_TEMP/rig-gateway-windows.zip"
-          git archive --format=zip --prefix=rig-gateway/ -o "$archive" HEAD
+          python3 - "$archive" <<'PY'
+          import subprocess, sys, zipfile
+          archive = sys.argv[1]
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+              for name in files:
+                  package.write(name, "rig-gateway/" + name)
+              package.write("manifest.sha256", "rig-gateway/manifest.sha256")
+          PY
           unzip -tq "$archive"
           (cd "$RUNNER_TEMP" && sha256sum rig-gateway-windows.zip > SHA256SUMS.txt)
           gh release create "$TAG" "$archive" "$RUNNER_TEMP/SHA256SUMS.txt" --verify-tag --generate-notes --title "Windows Rig MCP $TAG"

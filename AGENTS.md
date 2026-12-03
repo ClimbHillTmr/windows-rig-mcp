@@ -14,7 +14,7 @@ Self-hosted MCP server (`rig_gateway/`) and operating skill (`skills/rig-remote-
 - **Hardware Safety Interlock**: Never use Tier 3 commands to modify Delta EtherCAT servo parameters, actuate axes, or fire printheads without explicit human authorization (`INKJET_NO_HARDWARE=1`).
 
 ## 2.1 Autostart & Session Identity
-- **One autostart task per deployment.** A Boot (SYSTEM) task and a Logon (admin) task race for the same port; the boot task always starts first, so the gateway silently lands in session 0 with no interactive desktop and no per-user printer. `Manage-Autostart.ps1` refuses to install a second task unless `-Force` disables the conflicting one.
+- **One autostart task per deployment.** A Boot (SYSTEM) task and a Logon (admin) task race for the same port; the boot task always starts first, so the gateway silently lands in session 0 with no interactive desktop and no per-user printer. `Host-Deployment.ps1` owns the single `rig-gateway` task, migrates the legacy task names, and refuses to replace an unrelated task unless `-Force` is given.
 - **Desktop capability requires Logon mode.** `capture_screen`, `type_text`, `press_keys` refuse a non-interactive session with `SESSION_NOT_INTERACTIVE`; check `host_status.identity.interactive` and `mode.scope` before diagnosing a desktop failure as a driver fault.
 - **Identify processes by the runtime manifest, never by command-line matching.** The manifest records pid, session, port and start mode; matching a command line can select the script doing the matching (this happened, and the rollback died with it).
 

@@ -9,9 +9,9 @@
     This waits for the configured address, then starts the deploy script under
     a child process whose output goes to a file rather than an undrained pipe.
 
-    Runs correctly under either a user logon task or a SYSTEM startup task.
-    Under SYSTEM there is no interactive desktop: screenshot and input tools
-    will not work, while file, process and command tools still do.
+    This is the only task runner used by the current installer. It carries the
+    sandbox root and the Tier 3 second key into the server environment, so a
+    logon task has the same policy as a manually started instance.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Root,
@@ -23,15 +23,33 @@ param(
     # service" versus "running in someone's desktop" is the difference the
     # printer tools care about.
     [ValidateSet('Startup', 'Logon', 'Manual')][string]$AutostartMode = 'Manual',
-    [string]$TaskName = ''
+    [string]$TaskName = '',
+    [string]$SandboxRoot = '',
+    [switch]$AllowTier3
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($Tier -eq 3 -and -not $AllowTier3) {
+    throw 'Tier 3 requires -AllowTier3 in the task action; refusing to run with elevated tools silently.'
+}
+if (-not $SandboxRoot) { $SandboxRoot = Join-Path $Root 'sandbox' }
+if (-not (Test-Path -LiteralPath $SandboxRoot)) {
+    New-Item -ItemType Directory -Path $SandboxRoot -Force | Out-Null
+}
+
 $env:RIG_AUTOSTART_MODE = $AutostartMode
 $env:RIG_AUTOSTART_TASK = $TaskName
+$env:RIG_SANDBOX_ROOT = $SandboxRoot
+if ($Tier -eq 3) { $env:RIG_ALLOW_TIER3 = '1' }
+
 try {
     $Root = (Resolve-Path -LiteralPath $Root).Path
-    $deploy = Join-Path $Root 'Deploy-OnRig.ps1'
+    $deploy = Join-Path $Root 'deploy\Deploy-OnRig.ps1'
+    if (-not (Test-Path -LiteralPath $deploy -PathType Leaf)) {
+        # Older deployments kept the launcher at the root.
+        $deploy = Join-Path $Root 'Deploy-OnRig.ps1'
+    }
     if (-not (Test-Path -LiteralPath $deploy -PathType Leaf)) { throw 'Deployment script missing.' }
 
     $logs = Join-Path $Root 'startup-logs'
@@ -39,6 +57,8 @@ try {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $outLog = Join-Path $logs "$stamp.stdout.log"
     $errLog = Join-Path $logs "$stamp.stderr.log"
+    "mode=$AutostartMode tier=$Tier bind=$BindIp port=$Port sandbox=$SandboxRoot task=$TaskName" |
+        Set-Content -LiteralPath $errLog -Encoding UTF8
 
     # A boot-time trigger can precede the VPN adapter. Do not fall back to
     # loopback: a gateway nobody can reach is worse than a visible failure.
@@ -49,11 +69,12 @@ try {
         Start-Sleep -Seconds 5
     }
     if (-not $ready) {
-        "bind address $BindIp did not appear within 5 minutes" | Set-Content -LiteralPath $errLog -Encoding UTF8
+        "bind address $BindIp did not appear within 5 minutes" | Add-Content -LiteralPath $errLog -Encoding UTF8
         throw "Bind address $BindIp did not become available within five minutes."
     }
 
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BindIp "{2}" -Port {3}' -f $deploy, $Root, $BindIp, $Port
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BindIp "{2}" -Port {3} -SandboxRoot "{4}"' -f `
+        $deploy, $Root, $BindIp, $Port, $SandboxRoot
     if ($Tier -eq 2) { $arguments += ' -EnableTier2' }
     if ($Tier -eq 3) { $arguments += ' -EnableTier3' }
 

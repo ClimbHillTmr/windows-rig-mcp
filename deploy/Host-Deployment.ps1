@@ -1,0 +1,570 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+    Install, upgrade, inspect or remove the rig-gateway host deployment.
+
+.DESCRIPTION
+    This is the stateful half of Setup-Host.cmd. Setup-Windows.ps1 prepares
+    Tailscale, Python and the client; this script owns the deployment itself:
+
+      * one scheduled task (rig-gateway), one deployment.json;
+      * install and upgrade are the same verified operation, with a backup and
+        an automatic rollback if the new process does not answer;
+      * legacy rig-gateway-user / rig-gateway-logon tasks are migrated instead
+        of racing the new task for the port;
+      * the task runs through Run-Task.ps1, so it has log files and a sandbox
+        environment even when started at logon.
+
+    It changes nothing without an explicit Action. Status and Export are
+    read-only; Uninstall removes only tasks this project created.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Install', 'Upgrade', 'Status', 'Uninstall', 'Export')][string]$Action = 'Install',
+    [string]$Root,
+    [string]$SourceRoot,
+    [string]$Python,
+    [System.Net.IPAddress]$BindIp,
+    [ValidateRange(0, 65535)][int]$Port = 0,
+    [ValidateRange(0, 3)][int]$Tier = 0,
+    [string]$SandboxRoot,
+    [ValidateSet('', 'Logon', 'Startup')][string]$Mode = '',
+    [switch]$AllowTier3,
+    [switch]$Force,
+    [switch]$RemoveFiles,
+    [string]$Record
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'DeploymentCommon.ps1')
+
+$helperRelative = 'skills\rig-remote-ops\scripts\setup_connection.py'
+$fileItems = @('rig_gateway', 'skills', 'deploy', 'pyproject.toml', 'README.md', 'manifest.sha256')
+$skipNames = @('Deploy-Local-*', 'Recover-RigGateway.*', 'oneclick.settings.*', '__pycache__')
+
+function Resolve-RigRoot([string]$Path, [switch]$Create) {
+    if (-not $Path) { return $null }
+    if (Test-Path -LiteralPath $Path -PathType Container) { return (Resolve-Path -LiteralPath $Path).Path }
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($Create) { New-Item -ItemType Directory -Path $full -Force | Out-Null }
+    return $full
+}
+
+function Copy-RigTree([string]$Source, [string]$Destination) {
+    if (-not (Test-Path -LiteralPath $Destination)) { New-Item -ItemType Directory -Path $Destination -Force | Out-Null }
+    $base = (Resolve-Path -LiteralPath $Source).Path
+    Get-ChildItem -LiteralPath $base -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $skipNames -notcontains $_.Name -and $_.FullName -notmatch '\\__pycache__\\' } |
+        ForEach-Object {
+            $relative = $_.FullName.Substring($base.Length).TrimStart('\')
+            $target = Join-Path $Destination $relative
+            $parent = Split-Path -Parent $target
+            if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+            Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+        }
+}
+
+function Backup-RigFiles([string]$TargetRoot, [string]$BackupRoot) {
+    $filesRoot = Join-Path $BackupRoot 'files'
+    foreach ($item in $fileItems) {
+        $source = Join-Path $TargetRoot $item
+        if (-not (Test-Path -LiteralPath $source)) { continue }
+        $destination = Join-Path $filesRoot $item
+        if (Test-Path -LiteralPath $source -PathType Container) {
+            Copy-RigTree $source $destination
+        } else {
+            $parent = Split-Path -Parent $destination
+            if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+        }
+    }
+}
+
+function Restore-RigFiles([string]$TargetRoot, [string]$BackupRoot) {
+    $filesRoot = Join-Path $BackupRoot 'files'
+    if (-not (Test-Path -LiteralPath $filesRoot)) { return }
+    foreach ($item in $fileItems) {
+        $source = Join-Path $filesRoot $item
+        $destination = Join-Path $TargetRoot $item
+        if (-not (Test-Path -LiteralPath $source)) {
+            if ($item -eq 'manifest.sha256' -and (Test-Path -LiteralPath $destination)) {
+                Remove-Item -LiteralPath $destination -Force
+            }
+            continue
+        }
+        if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
+            (Test-Path -LiteralPath $source -PathType Container)) {
+            Remove-Item -LiteralPath $destination -Force
+        }
+        if (Test-Path -LiteralPath $source -PathType Container) {
+            # Merge rather than replace: local-only files must survive a rollback.
+            Copy-RigTree $source $destination
+        } else {
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+        }
+    }
+}
+
+function Install-RigFiles([string]$SourceRoot, [string]$TargetRoot) {
+    foreach ($item in $fileItems) {
+        $source = Join-Path $SourceRoot $item
+        $destination = Join-Path $TargetRoot $item
+        if (-not (Test-Path -LiteralPath $source)) {
+            # A source checkout has no release manifest. Remove an old one so
+            # Deploy-OnRig does not verify the new files against stale hashes.
+            if ($item -eq 'manifest.sha256' -and (Test-Path -LiteralPath $destination)) {
+                Remove-Item -LiteralPath $destination -Force
+            }
+            continue
+        }
+        if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
+            (Test-Path -LiteralPath $source -PathType Container)) {
+            Remove-Item -LiteralPath $destination -Force
+        }
+        if (Test-Path -LiteralPath $source -PathType Container) {
+            # Merge rather than replace: local-only deploy scripts on the rig
+            # (for example a pinned recovery launcher) must survive an upgrade.
+            Copy-RigTree $source $destination
+        } else {
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+        }
+    }
+}
+
+function Save-RigTask([string]$TaskName, [string]$Directory) {
+    try {
+        $xml = Export-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction Stop
+        $xml | Set-Content -LiteralPath (Join-Path $Directory "task-$TaskName.xml") -Encoding UTF8
+    } catch {
+        Write-Warning "Could not export task $TaskName for rollback: $($_.Exception.Message)"
+    }
+}
+
+function Restore-RigTask([string]$XmlPath, [bool]$Start) {
+    if (-not (Test-Path -LiteralPath $XmlPath -PathType Leaf)) { return }
+    $name = [IO.Path]::GetFileNameWithoutExtension($XmlPath) -replace '^task-', ''
+    $xml = Get-Content -LiteralPath $XmlPath -Raw -Encoding UTF8
+    try {
+        Register-ScheduledTask -TaskName $name -TaskPath '\' -Xml $xml -Force | Out-Null
+        if ($Start) { Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue }
+        Write-Host "Restored scheduled task: $name"
+    } catch {
+        Write-Warning "Could not restore task ${name}: $($_.Exception.Message)"
+    }
+}
+
+function Undo-RigDeployment {
+    param([string]$TargetRoot, [string]$BackupRoot, [object[]]$OldTasks, [bool]$RestoreFiles)
+    try { Stop-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue } catch { }
+    try { Unregister-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+    if ($RestoreFiles) {
+        try {
+            Restore-RigFiles $TargetRoot $BackupRoot
+        } catch {
+            Write-Warning "Could not restore deployment files: $($_.Exception.Message)"
+        }
+    }
+    foreach ($task in $OldTasks) {
+        Restore-RigTask $task.Xml $task.WasRunning
+    }
+}
+
+function Stop-RigDeploymentProcess([string]$TargetRoot, [int]$PortNumber) {
+    # Stop only a listener whose command line points into this deployment. A
+    # scheduled task can be stopped while its child Python process keeps the
+    # port (and the venv files) alive; matching the path keeps an unrelated
+    # Python process out of scope.
+    if ($PortNumber -le 0) { return }
+    $targetPrefix = $TargetRoot.TrimEnd('\') + '\'
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $PortNumber -ErrorAction SilentlyContinue)
+    foreach ($listener in $listeners) {
+        $processId = [int]$listener.OwningProcess
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId=$processId" -ErrorAction SilentlyContinue
+        if (-not $process) { continue }
+        $commandLine = [string]$process.CommandLine
+        if ($commandLine -and $commandLine.IndexOf($targetPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+            Write-Host "Stopped gateway process: $processId"
+        }
+    }
+    # The task wrapper can outlive a stopped task after its child exits. Stop
+    # only a Run-Task.ps1 whose command line names this deployment.
+    $wrappers = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
+    foreach ($wrapper in $wrappers) {
+        $commandLine = [string]$wrapper.CommandLine
+        if (-not $commandLine -or $commandLine -notmatch 'Run-Task\.ps1') { continue }
+        if ($commandLine.IndexOf($targetPrefix, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        Stop-Process -Id ([int]$wrapper.ProcessId) -Force -ErrorAction SilentlyContinue
+        Write-Host "Stopped task wrapper process: $($wrapper.ProcessId)"
+    }
+}
+
+function Wait-RigListener([string]$Bind, [int]$Port, [int]$Seconds) {
+    for ($i = 0; $i -lt $Seconds; $i++) {
+        $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+        if ($listeners | Where-Object {
+            $_.LocalAddress -eq $Bind -or $_.LocalAddress -eq '0.0.0.0' -or $_.LocalAddress -eq '::'
+        }) { return $true }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+
+function Invoke-RigExport([string]$PythonExe, [string]$TargetRoot, [string]$RecordPath,
+                          [string]$Bind, [int]$PortNumber, [int]$TierNumber) {
+    $helper = Join-Path $TargetRoot $helperRelative
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+        throw "Verification helper is missing: $helper"
+    }
+    $recordDir = Split-Path -Parent $RecordPath
+    if ($recordDir -and -not (Test-Path -LiteralPath $recordDir)) {
+        New-Item -ItemType Directory -Path $recordDir -Force | Out-Null
+    }
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+        & $PythonExe $helper $RecordPath export $Bind $PortNumber $TierNumber $env:COMPUTERNAME
+        if ($LASTEXITCODE -eq 0) { return $true }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
+function Show-RigStatus([object]$Deployment) {
+    if (-not $Deployment) {
+        Write-Host 'No rig-gateway deployment was found.'
+        return $false
+    }
+    Write-Host "root        : $($Deployment.Root)"
+    Write-Host "version     : $($Deployment.Version)"
+    Write-Host "endpoint    : http://$($Deployment.BindIp):$($Deployment.Port)/mcp"
+    Write-Host "tier        : $($Deployment.Tier)"
+    Write-Host "autostart   : $($Deployment.Mode)"
+    Write-Host "sandbox     : $($Deployment.SandboxRoot)"
+    if (-not $Deployment.Manifest) {
+        Write-Host 'manifest    : missing (legacy deployment; run Setup-Host.cmd -Action Install to migrate)'
+    } else {
+        Write-Host "manifest    : $($Deployment.ManifestPath)"
+    }
+    if ($Deployment.TaskName) {
+        $task = Get-ScheduledTask -TaskName $Deployment.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+        if ($task) {
+            $info = Get-ScheduledTaskInfo -TaskName $Deployment.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+            Write-Host "task        : $($Deployment.TaskName) [$($task.State)] last=$($info.LastTaskResult)"
+        }
+    }
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Deployment.Port -ErrorAction SilentlyContinue)
+    $listening = $listeners | Where-Object {
+        $_.LocalAddress -eq $Deployment.BindIp -or $_.LocalAddress -eq '0.0.0.0' -or $_.LocalAddress -eq '::'
+    }
+    Write-Host "listener    : $(if ($listening) { 'yes' } else { 'no' })"
+    $health = Get-RigHttpStatus ("http://{0}:{1}/healthz" -f $Deployment.BindIp, $Deployment.Port) 5
+    Write-Host "healthz     : $(if ($health -gt 0) { "HTTP $health" } else { 'no response' })"
+    return $true
+}
+
+# --------------------------------------------------------------------------- actions
+
+$existing = Find-RigDeployment -Root $Root
+
+if ($Action -eq 'Status') {
+    if (-not (Show-RigStatus $existing)) { exit 1 }
+    exit 0
+}
+
+if ($Action -eq 'Export') {
+    if (-not $existing) { throw 'No deployment found to export.' }
+    $pythonExe = Get-RigPython $existing.Root
+    if (-not $pythonExe) { throw 'No Python interpreter found for the deployment.' }
+    $targetRecord = if ($Record) { $Record } else { Join-Path $existing.Root 'rig-connection.json' }
+    if (-not (Invoke-RigExport $pythonExe $existing.Root $targetRecord $existing.BindIp $existing.Port $existing.Tier)) {
+        throw 'The endpoint did not verify; no new record was issued.'
+    }
+    $helper = Join-Path $existing.Root $helperRelative
+    $code = (& $pythonExe $helper $targetRecord code | Out-String).Trim()
+    Write-Host "record      : $targetRecord"
+    if ($code) {
+        Write-Host "connection  : $code"
+        Write-Host "client      : Setup-Client.cmd -ConnectCode `"$code`""
+    }
+    exit 0
+}
+
+if ($Action -eq 'Uninstall') {
+    if (-not $existing) {
+        $orphan = Get-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+        if ($orphan -and (Test-RigOurs $orphan -or $Force)) {
+            Stop-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -Confirm:$false
+            Write-Host 'Removed scheduled task: rig-gateway (no deployment manifest was found)'
+        } else {
+            Write-Host 'No rig-gateway deployment was found.'
+        }
+        exit 0
+    }
+    $task = Get-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($task) {
+        if (-not (Test-RigOurs $task) -and -not $Force) {
+            throw 'The rig-gateway task was not created by this installer; pass -Force to remove it.'
+        }
+        Stop-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -Confirm:$false
+        Write-Host 'Removed scheduled task: rig-gateway'
+    }
+    foreach ($entry in @($existing.Tasks)) {
+        if ($entry.TaskName -eq $script:RigTaskName) { continue }
+        if (-not ($entry.Ours -or $Force)) {
+            Write-Warning "Left unrelated task in place: $($entry.TaskName)"
+            continue
+        }
+        Stop-ScheduledTask -TaskName $entry.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $entry.TaskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
+        Write-Host "Removed scheduled task: $($entry.TaskName)"
+    }
+    $pointer = Get-RigPointerPath
+    if (Test-Path -LiteralPath $pointer) {
+        $saved = Read-RigJson $pointer
+        if ((Get-RigField $saved 'root') -eq $existing.Root) { Remove-Item -LiteralPath $pointer -Force }
+    }
+    Stop-RigDeploymentProcess $existing.Root $existing.Port
+    if ($RemoveFiles) {
+        $left = @()
+        foreach ($item in @('rig_gateway', 'skills', 'deploy', '.venv', 'pyproject.toml', 'README.md',
+                            'manifest.sha256', 'deployment.json', 'startup-logs')) {
+            $path = Join-Path $existing.Root $item
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            try {
+                Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+            } catch {
+                $left += $item
+            }
+        }
+        if ($left.Count) {
+            Write-Warning ("Task removed, but these files are still in use: " + ($left -join ', ') +
+                '. Close any running gateway and rerun with -RemoveFiles.')
+        } else {
+            Write-Host "Removed deployment files under $($existing.Root) (sandbox and record kept)."
+        }
+    } else {
+        Write-Host "Deployment files were kept under $($existing.Root)."
+    }
+    exit 0
+}
+
+if ($Action -eq 'Upgrade' -and -not $existing) {
+    throw 'No existing deployment was found. Run Install for a new deployment.'
+}
+
+# --- install / upgrade -------------------------------------------------------
+$source = if ($SourceRoot) { Resolve-RigRoot $SourceRoot } else { (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path }
+if (-not $source) { throw 'The source directory was not found.' }
+
+$target = if ($existing) { $existing.Root } elseif ($Root) { Resolve-RigRoot $Root -Create } else { $source }
+if (-not $target) { throw 'The deployment directory was not found.' }
+
+if ($BindIp) { $bind = $BindIp.ToString() }
+elseif ($existing -and $existing.BindIp) { $bind = $existing.BindIp }
+else { $bind = Get-RigPrivateIPv4 }
+if (-not $bind) { throw 'No private IPv4 address was found. Pass -BindIp explicitly.' }
+
+$port = if ($Port -gt 0) { $Port } elseif ($existing -and $existing.Port -gt 0) { $existing.Port } else { 8099 }
+$tier = if ($Tier -gt 0) { $Tier } elseif ($existing -and $existing.Tier -gt 0) { $existing.Tier } else { 1 }
+$mode = if ($Mode) { $Mode } elseif ($existing -and $existing.Mode) { $existing.Mode } else { 'Logon' }
+$sandbox = if ($SandboxRoot) { $SandboxRoot }
+           elseif ($existing -and $existing.SandboxRoot) { $existing.SandboxRoot }
+           else { Join-Path $target 'sandbox' }
+
+$tier3Authorized = $AllowTier3.IsPresent -or ($existing -and $existing.Tier -eq 3)
+if ($tier -eq 3 -and -not $tier3Authorized) {
+    throw 'Tier 3 requires -AllowTier3. It enables command execution and keyboard input.'
+}
+if ($tier -ge 2 -and -not (Test-Path -LiteralPath $sandbox)) {
+    New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
+}
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($mode -eq 'Startup' -and -not $isAdmin) {
+    throw 'A boot-time task runs as SYSTEM and needs an elevated shell. Use -Mode Logon or reopen as Administrator.'
+}
+
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$backup = Join-Path $target "backups\$stamp"
+New-Item -ItemType Directory -Path $backup -Force | Out-Null
+
+$oldTasks = @()
+if ($existing) {
+    foreach ($entry in $existing.Tasks) {
+        Save-RigTask $entry.TaskName $backup
+        $oldTasks += [pscustomobject]@{
+            Name       = $entry.TaskName
+            Xml        = (Join-Path $backup "task-$($entry.TaskName).xml")
+            WasRunning = ($entry.Task.State -eq 'Running')
+        }
+    }
+}
+$existingTask = Get-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+if ($existingTask -and -not (Test-RigOurs $existingTask) -and -not $Force) {
+    throw 'An unrelated rig-gateway task exists; refusing to replace it without -Force.'
+}
+if ($existingTask -and -not ($oldTasks | Where-Object { $_.Name -eq $script:RigTaskName })) {
+    Save-RigTask $script:RigTaskName $backup
+    $oldTasks += [pscustomobject]@{
+        Name       = $script:RigTaskName
+        Xml        = (Join-Path $backup "task-$($script:RigTaskName).xml")
+        WasRunning = ($existingTask.State -eq 'Running')
+    }
+}
+
+$restoreFiles = ($target -ne $source)
+if ($restoreFiles) {
+    $targetDeploy = [IO.Path]::GetFullPath((Join-Path $target 'deploy')).TrimEnd('\')
+    if ([IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') -eq $targetDeploy) {
+        throw 'Run Setup-Host.cmd from the new source directory, not from the deployment being upgraded.'
+    }
+}
+try {
+    # Stop every task that may own the port before touching files or the venv.
+    if ($existing) {
+        foreach ($entry in $existing.Tasks) {
+            if ($entry.Task.State -eq 'Running') {
+                Stop-ScheduledTask -TaskName $entry.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+                Write-Host "Stopped task: $($entry.TaskName)"
+            }
+        }
+    }
+    if ($existingTask -and $existingTask.State -eq 'Running') {
+        Stop-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    }
+    Stop-RigDeploymentProcess $target $port
+    for ($i = 0; $i -lt 15; $i++) {
+        $held = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+        if (-not $held.Count) { break }
+        Start-Sleep -Seconds 1
+    }
+    $held = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+    if ($held.Count) {
+        $pids = ($held.OwningProcess | Sort-Object -Unique) -join ', '
+        throw "Port $port is still held by PID(s): $pids. Stop that process and rerun."
+    }
+
+    if ($restoreFiles) {
+        Backup-RigFiles $target $backup
+        Install-RigFiles $source $target
+        Write-Host "Installed source from $source into $target"
+    } else {
+        Write-Host "Using the source already present in $target"
+    }
+
+    $pythonExe = if ($Python) { $Python } else { Get-RigPython $target }
+    if (-not $pythonExe) { throw 'No Python 3.10+ interpreter was found. Run Setup-Host.cmd to install it.' }
+    $venv = Join-Path $target '.venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $venv -PathType Leaf)) {
+        & $pythonExe -m venv (Join-Path $target '.venv')
+        if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed.' }
+    }
+    $extras = if ($tier -ge 2) { 'all' } else { 'mcp' }
+    Write-Host "Installing deployment into $venv ..."
+    & $venv -m pip install --upgrade --disable-pip-version-check "$target[$extras]"
+    if ($LASTEXITCODE -ne 0) { throw 'Gateway installation failed.' }
+
+    $runner = Join-Path $target 'deploy\Run-Task.ps1'
+    if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) {
+        $runner = Join-Path $target 'Run-Task.ps1'
+    }
+    if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw 'Run-Task.ps1 is missing from the deployment.' }
+
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BindIp "{2}" -Port {3} -Tier {4} -AutostartMode {5} -TaskName "{6}" -SandboxRoot "{7}"' -f `
+        $runner, $target, $bind, $port, $tier, $mode, $script:RigTaskName, $sandbox
+    if ($tier -eq 3) { $arguments += ' -AllowTier3' }
+    $taskAction = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument $arguments -WorkingDirectory $target
+    $taskSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+        -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+
+    if ($mode -eq 'Startup') {
+        $trigger = New-ScheduledTaskTrigger -AtStartup
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    } else {
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    }
+
+    Register-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -Action $taskAction -Trigger $trigger `
+        -Principal $principal -Settings $taskSettings -Description 'rig-gateway managed deployment' -Force | Out-Null
+    Write-Host "Registered scheduled task: $($script:RigTaskName) ($mode)"
+
+    Start-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\'
+    if (-not (Wait-RigListener $bind $port 90)) {
+        throw "The gateway did not listen on ${bind}:$port within 90 seconds."
+    }
+
+    $targetRecord = if ($Record) { $Record } else { Join-Path $target 'rig-connection.json' }
+    if (-not (Invoke-RigExport $venv $target $targetRecord $bind $port $tier)) {
+        throw 'The gateway started but the MCP endpoint did not verify.'
+    }
+
+    $installedAt = if ($existing -and $existing.Manifest) {
+        Get-RigField $existing.Manifest 'installed_at' ((Get-Date).ToString('o'))
+    } else { (Get-Date).ToString('o') }
+    $packageManifest = if (Test-Path -LiteralPath (Join-Path $target 'manifest.sha256') -PathType Leaf) {
+        'manifest.sha256'
+    } else { $null }
+    $manifest = [ordered]@{
+        schema           = 1
+        version          = (Get-RigVersion $target)
+        root             = $target
+        bind_ip          = $bind
+        port             = $port
+        tier             = $tier
+        sandbox_root     = $sandbox
+        autostart_mode   = $mode
+        task_name        = $script:RigTaskName
+        installed_at     = $installedAt
+        updated_at       = (Get-Date).ToString('o')
+        source_root      = $source
+        package_manifest = $packageManifest
+        python           = $venv
+        record           = $targetRecord
+    }
+    Write-RigJson (Join-Path $target 'deployment.json') $manifest
+    Write-RigJson (Get-RigPointerPath) ([ordered]@{
+        schema     = 1
+        root       = $target
+        task_name  = $script:RigTaskName
+        updated_at = (Get-Date).ToString('o')
+    })
+
+    if ($existing) {
+        foreach ($entry in $existing.Tasks) {
+            if ($entry.TaskName -eq $script:RigTaskName) { continue }
+            if ($entry.Ours) {
+                try {
+                    Stop-ScheduledTask -TaskName $entry.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+                    Unregister-ScheduledTask -TaskName $entry.TaskName -TaskPath '\' -Confirm:$false
+                    Write-Host "Removed legacy task: $($entry.TaskName)"
+                } catch {
+                    Write-Warning "Could not remove legacy task $($entry.TaskName): $($_.Exception.Message)"
+                }
+            } else {
+                Write-Warning "Left unrelated task in place: $($entry.TaskName). Disable it if it owns the same port."
+            }
+        }
+    }
+
+    $helper = Join-Path $target $helperRelative
+    $code = (& $venv $helper $targetRecord code | Out-String).Trim()
+    Write-Host ''
+    Write-Host "Verified http://${bind}:$port/mcp (Tier $tier, $mode)."
+    Write-Host "Record      : $targetRecord"
+    if ($code) { Write-Host "Connection  : $code" }
+    Write-Host "Client      : Setup-Client.cmd -ConnectCode `"$code`""
+    Write-Host "Diagnose    : Doctor.cmd"
+    exit 0
+} catch {
+    $message = $_.Exception.Message
+    Write-Warning "Deployment failed: $message"
+    Undo-RigDeployment -TargetRoot $target -BackupRoot $backup -OldTasks $oldTasks -RestoreFiles $restoreFiles
+    Write-Host "Backup kept at: $backup"
+    throw
+}

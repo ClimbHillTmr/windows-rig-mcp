@@ -108,45 +108,32 @@ http://<TAILNET_IP>:<PORT>/mcp
 
 Tier-3 的 `run_command` 不受文件工具沙箱约束；`type_text`、`press_keys` 操作当前前台窗口。文件工具的沙箱保证不适用于任意命令执行。直接文件写入和命令生成的产物都应遵守机主批准的目录范围。
 
-## 6. 停止与重启：依靠 AweSun 恢复
+## 6. 停止、重启与自启动
 
-当前是**前台常驻进程**，不是自动恢复的 Windows 服务。
-
-1. 用 AweSun 截图找到本次 rig-gateway 控制台，确认标题/启动信息，向该窗口发送 Ctrl+C。
-2. 确认对应服务已停止。端口若仍被占用，查出监听进程及其命令行，确认确实属于 rig-gateway 后才处理；不要批量结束所有 Python 进程。
-3. 若更新代码，用 AweSun 上传到独立版本目录并校验 SHA-256；保留旧目录用于回退。
-4. 用 AweSun Win+R 重新运行对应的 `start-gateway.cmd`。每次启动都重新明确权限和端口；旧进程的内存状态不会随磁盘文件更新。
-5. MCP 客户端重新连接并建立新会话，重新核对工具集合、沙箱根及真实工具调用。
-
-### 可选的计划任务
-
-将 `deploy/Manage-Autostart.ps1` 和 `deploy/Run-Task.ps1` 放入上面的部署根目录，与 `Deploy-OnRig.ps1` 同级。在目标端 PowerShell 中切换到此目录，先完成 `-VerifyOnly` 校验。如果手工实例仍在运行，先用 Ctrl+C 停止该实例。
+推荐使用统一安装器。它只注册一个 `rig-gateway` 任务，通过 `Run-Task.ps1` 启动，日志写入部署目录的 `startup-logs`，并把 `RIG_SANDBOX_ROOT` 和 Tier 3 第二把钥匙带进服务进程。
 
 | 模式 | 触发时机和账户 | 适用场景 |
 |---|---|---|
-| `-Mode Logon` | 当前用户登录后，以其交互令牌运行 | 需要活动桌面的截图、输入和当前用户打印机 |
-| `-Mode Startup`（默认） | 系统启动后，以 SYSTEM 运行。安装需要提升权限 | 无人登录时的后台诊断；**没有交互桌面和用户级打印机** |
+| `-Mode Logon`（默认） | 当前用户登录后，以其交互令牌运行 | 需要活动桌面的截图、输入和当前用户打印机 |
+| `-Mode Startup` | 系统启动后，以 SYSTEM 运行。安装需要提升权限 | 无人登录时的后台诊断；**没有交互桌面和用户级打印机** |
 
-**同一部署只应存在一套自启任务。** 开机任务和登录任务会争抢同一个端口，且开机任务总是先启动——结果是网关悄悄运行在 session 0。安装器会检测指向同一端口和部署目录的其他 `rig-gateway*` 任务：默认拒绝安装，传 `-Force` 才会停用它们。切换模式前先 `-Action Status` 查看所有相关任务。
-
-以登录启动、只读工具为例，将 `<TAILNET_IP>` 替换为本机私网 IPv4 地址。以下命令在安装后立即请求启动：
+以登录启动、只读工具为例，将 `<PRIVATE_IP>` 替换为本机私网 IPv4 地址：
 
 ```powershell
-.\Manage-Autostart.ps1 -Action Install -Mode Logon -Root $PWD.Path -BindIp '<TAILNET_IP>' -Port 8099 -Tier 1 -StartNow
-.\Manage-Autostart.ps1 -Action Status
+.\Setup-Host.cmd -BindIp '<PRIVATE_IP>' -Port 8099 -Tier 1 -Mode Logon
+.\Setup-Host.cmd -Action Status
+.\Doctor.cmd
 ```
 
-省略 `-StartNow` 会等到下次触发。手工启动已注册的任务用 `-Action Start -Port 8099`，自定义端口时填写安装时的端口。启动器最多等待绑定地址五分钟，输出写入部署目录的 `startup-logs`。确认 MCP 可用仍要从控制端完成第 5 节验证。
-
-**一键安装。** 将 `Install-OneClick.cmd` 和 `Install-OneClick.ps1` 也放入同一部署目录。一键入口使用默认的 Startup / SYSTEM 模式。此模式要求部署脚本和解释器所在目录仅可由受信管理员写入。在管理员 PowerShell 中运行 `.\Install-OneClick.cmd`。按提示确认绑定地址、端口和 Tier。安装器将本机设置保存在同目录的 `oneclick.settings.psd1`；已有的 `oneclick.settings.ps1` 将作为数据读取。安装后可通过 `-Action Start` 启动，或等待下次开机。需要交互桌面时使用上面的显式 Logon 命令。
+已有部署时，同一条 `Setup-Host.cmd` 执行带备份和失败回滚的升级；旧 `rig-gateway-user` / `rig-gateway-logon` 任务会被迁移并移除。需要写文件或截图时使用 `-Tier 2 -SandboxRoot '<批准目录>'`；Tier 3 还需 `-AllowTier3`。`-NoTailscale` 可改用局域网或其他 VPN。
 
 卸载本安装器注册的任务：
 
 ```powershell
-.\Manage-Autostart.ps1 -Action Uninstall
+.\Setup-Host.cmd -Action Uninstall
 ```
 
-若安装时指定了 `-TaskName`，查询、启动和卸载时都传入相同名称。
+任务被停止或需要人工重启时，用 AweSun 截图确认当前会话，只处理确认属于 rig-gateway 的进程；不要批量结束所有 Python 进程。旧版本的 `Manage-Autostart.ps1`、`Install-OneClick.ps1`、`Run-AtLogon.ps1` 和 `Start-RigGateway.ps1` 已移到 `deploy/legacy/`，仅作参考，不再用于新部署。
 
 ## 7. 常见问题
 

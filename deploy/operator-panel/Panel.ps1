@@ -14,6 +14,16 @@ $tsCli = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
 function Label([string]$key) { $window.Resources[$key] }
 function Flag([bool]$value) { if ($value) { Label On } else { Label Off } }
 
+function Get-DeploymentVersion([string]$Root) {
+    $manifest = Join-Path $Root 'deployment.json'
+    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { return '' }
+    try {
+        return [string]((Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).version)
+    } catch {
+        return ''
+    }
+}
+
 function Get-Deployment {
     $task = Get-ScheduledTask -TaskName 'rig-gateway' -TaskPath '\' -ErrorAction SilentlyContinue
     if (-not $task) {
@@ -24,22 +34,28 @@ function Get-Deployment {
             $task.Principal.RunLevel -ne 'Limited' -or
             $task.Actions[0].Execute -notlike '*\.venv\Scripts\pythonw.exe' -or
             $task.Actions[0].Arguments -notmatch '^-I -m rig_gateway.server --transport streamable-http --host ([0-9.]+) --port ([0-9]+)$') { throw (Label Invalid) }
-        return [pscustomobject]@{Task=$task; Trigger=$task.Triggers[0]; Address=$Matches[1]; Port=[int]$Matches[2]; Tier=1; LogonOnly=$true}
+        $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $task.Actions[0].Execute))
+        return [pscustomobject]@{Task=$task; TaskName='rig-gateway-user'; Trigger=$task.Triggers[0];
+            Address=$Matches[1]; Port=[int]$Matches[2]; Tier=1; LogonOnly=$true; Version=(Get-DeploymentVersion $root)}
     }
     $actions = @($task.Actions)
     $triggers = @($task.Triggers)
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    if (-not $task -or $task.Description -ne 'rig-gateway scheduled task' -or
-        $actions.Count -ne 1 -or $actions[0].Execute -ne $powershell -or
-        $triggers.Count -ne 1 -or $triggers[0].CimClass.CimClassName -ne 'MSFT_TaskBootTrigger') {
+    if (-not $task -or $actions.Count -ne 1 -or $actions[0].Execute -ne $powershell) {
         throw (Label Invalid)
     }
-    $pattern = '^-NoProfile -ExecutionPolicy Bypass -File "([^"]+)" -Root "([^"]+)" -BindIp "([0-9.]+)" -Port (\d+) -Tier ([123])$'
+    $pattern = '-File\s+"([^"]+)"\s+-Root\s+"([^"]+)"\s+-BindIp\s+"?([0-9.]+)"?\s+-Port\s+(\d+)\s+-Tier\s+([123])'
     if ($actions[0].Arguments -notmatch $pattern) { throw (Label Invalid) }
     $runner, $root, $addr, $port, $tier = $Matches[1], $Matches[2], $Matches[3], [int]$Matches[4], $Matches[5]
-    if ($runner -ne (Join-Path $root 'Run-Task.ps1') -or -not (Test-Path -LiteralPath $runner -PathType Leaf) -or
+    if (-not (Test-Path -LiteralPath $runner -PathType Leaf) -or
         $addr -eq '0.0.0.0' -or $port -lt 1 -or $port -gt 65535) { throw (Label Invalid) }
-    [pscustomobject]@{Task=$task; Trigger=$triggers[0]; Address=([ipaddress]$addr).ToString(); Port=$port; Tier=$tier; LogonOnly=$false}
+    $logonTrigger = @($triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }) | Select-Object -First 1
+    $bootTrigger = @($triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' }) | Select-Object -First 1
+    $trigger = if ($logonTrigger) { $logonTrigger } elseif ($bootTrigger) { $bootTrigger } else { $null }
+    if (-not $trigger) { throw (Label Invalid) }
+    [pscustomobject]@{Task=$task; TaskName='rig-gateway'; Trigger=$trigger;
+        Address=([ipaddress]$addr).ToString(); Port=$port; Tier=$tier; LogonOnly=([bool]$logonTrigger);
+        Version=(Get-DeploymentVersion $root)}
 }
 
 if ($Describe) { Get-Deployment; return }
@@ -70,7 +86,8 @@ function Update-Panel {
         $listeners = @(Get-Listeners $d)
         $listener = if ($listeners.LocalAddress -contains $d.Address) { Label Listening }
                     elseif ($listeners.Count) { Label Busy } else { Label Idle }
-        $ui.GatewayState.Text = "$listener  /  Tier $($d.Tier)  /  $(Label Task) $($d.Task.State)"
+        $version = if ($d.Version) { "v$($d.Version)  /  " } else { '' }
+        $ui.GatewayState.Text = "$listener  /  Tier $($d.Tier)  /  $version$(Label Task) $($d.Task.State)"
         $ui.StartBtn.IsEnabled = -not $listeners.Count -and $d.Task.State -notin 'Disabled','Running'
         $logon = Get-ScheduledTask -TaskName 'rig-gateway-logon' -TaskPath '\' -ErrorAction SilentlyContinue
         $logonState = Label Missing
@@ -118,7 +135,7 @@ $ui.BootBtn.Add_Click({ Invoke-PanelAction {
     $desired = [bool]$ui.BootBtn.Tag
     if ($d.Trigger.Enabled -ne $desired) {
         $d.Trigger.Enabled = $desired
-        Set-ScheduledTask -TaskName $(if ($d.LogonOnly) { 'rig-gateway-user' } else { 'rig-gateway' }) -TaskPath '\' -Trigger $d.Trigger | Out-Null
+        Set-ScheduledTask -TaskName $d.TaskName -TaskPath '\' -Trigger $d.Trigger | Out-Null
     }
     if ((Get-Deployment).Trigger.Enabled -ne $desired) { throw (Label Invalid) }
     Label Saved

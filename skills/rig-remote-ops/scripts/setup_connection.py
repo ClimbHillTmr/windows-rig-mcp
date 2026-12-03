@@ -1,6 +1,7 @@
 """Write a verified host handoff or register its endpoint on a Windows client."""
 import argparse
 import asyncio
+import base64
 import ipaddress
 import json
 import os
@@ -13,11 +14,47 @@ import tempfile
 from repair_codex import (RepairError, RIG_GATEWAY_TOOLS, RIG_TIER2_TOOLS, RIG_TIER3_TOOLS,
                           check_endpoint, codex_connection, inspect_policy, repair, write_url)
 
+CODE_PREFIX = "rig1:"
+PRIVATE_NETWORKS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+)
+
+
+def encode_record(record):
+    """A single copyable line; the JSON file remains the durable form."""
+    raw = json.dumps(record, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return CODE_PREFIX + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_record(text):
+    if not isinstance(text, str) or not text.startswith(CODE_PREFIX):
+        return None
+    payload = text[len(CODE_PREFIX):]
+    payload += "=" * (-len(payload) % 4)
+    try:
+        record = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
+    except Exception as exc:  # binascii.Error and UnicodeDecodeError are not one family
+        raise ValueError("Invalid rig1: connection code.") from exc
+    if not isinstance(record, dict):
+        raise ValueError("Invalid rig1: connection code.")
+    return record
+
+
+def load_record(value):
+    record = decode_record(value)
+    if record is not None:
+        return record
+    return json.loads(Path(value).read_text(encoding="utf-8-sig"))
+
 
 def settings(record):
     host = ipaddress.IPv4Address(record["host"])
-    if host not in ipaddress.IPv4Network("100.64.0.0/10"):
-        raise ValueError("Expected a Tailscale IPv4 address from the host.")
+    if not (host.is_loopback or any(host in network for network in PRIVATE_NETWORKS)):
+        raise ValueError("Expected a private IPv4 address (LAN, Tailscale, or loopback).")
     port, tier, name = record["port"], record["tier"], record["hostname"]
     if type(port) is not int or not 1 <= port <= 65535 or type(tier) is not int or tier not in (1, 2, 3):
         raise ValueError("Invalid deployment port or tier.")
@@ -93,7 +130,7 @@ def connect_claude(args, url):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("record", type=Path)
+    parser.add_argument("record", help="rig-connection.json path or rig1: connection code")
     commands = parser.add_subparsers(dest="mode", required=True)
     export = commands.add_parser("export")
     export.add_argument("host")
@@ -103,20 +140,38 @@ def main():
     saved = commands.add_parser("saved-port")
     saved.add_argument("host")
     saved.add_argument("hostname")
+    commands.add_parser("Show")
+    commands.add_parser("Verify")
+    commands.add_parser("Generic")
+    commands.add_parser("code")
     commands.add_parser("Codex")
     commands.add_parser("Claude")
     options = parser.parse_args()
     if options.mode == "export":
-        export_record(options.record, settings(vars(options)))
+        export_record(Path(options.record), settings(vars(options)))
         return
-    record = json.loads(options.record.read_text(encoding="utf-8-sig"))
+    record = load_record(options.record)
     if options.mode == "saved-port":
         print(reinstall_port(record, options.host, options.hostname))
+        return
+    if options.mode == "Show":
+        print(json.dumps(record, ensure_ascii=False, indent=2))
+        return
+    if options.mode == "code":
+        print(encode_record(record))
         return
     args = settings(record)
     args.expect_sandbox = record["sandbox"]
     check_endpoint(args, inventory(args))
     url = f"http://{args.host}:{args.port}/mcp"
+    if options.mode == "Verify":
+        print("Endpoint verified.")
+        return
+    if options.mode == "Generic":
+        config = {"mcpServers": {"rig-gateway": {"type": "http", "url": url}}}
+        print("Add this entry in the MCP client's configuration:")
+        print(json.dumps(config, ensure_ascii=False, indent=2))
+        return
     if options.mode == "Codex":
         asyncio.run(connect_codex(args, url))
     else:

@@ -19,9 +19,9 @@ Compare the **complete set of names**. Each row adds tools to the preceding tier
 
 | Tier | Total | Names added | Gateway CLI |
 |---|---:|---|---|
-| 1 | 5 | `host_status`, `system_info`, `list_processes`, `list_directory`, `read_file` | Default |
-| 2 | 12 | `capture_screen`, `write_file`, `make_directory`, `move_path`, `delete_path`, `transfer_in`, `transfer_out` | `--enable-tier2` |
-| 3 | 15 | `run_command`, `type_text`, `press_keys` | `--enable-tier3` |
+| 1 | 6 | `host_status`, `system_info`, `list_processes`, `list_directory`, `read_file`, `health` | Default |
+| 2 | 13 | `capture_screen`, `write_file`, `make_directory`, `move_path`, `delete_path`, `transfer_in`, `transfer_out` | `--enable-tier2` |
+| 3 | 16 | `run_command`, `type_text`, `press_keys` | `--enable-tier3` |
 
 Tier 3 calls also require `RIG_ALLOW_TIER3=1` in the server environment. Listing a tool confirms its registration. A read-only acceptance check ends after inventory, a status call, and identity verification.
 

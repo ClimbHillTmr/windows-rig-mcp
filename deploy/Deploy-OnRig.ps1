@@ -5,9 +5,11 @@
 
 .DESCRIPTION
     The files were put here by a file transfer, so the first job is to prove
-    that what arrived is what was sent. Every deployed file is checked against a
-    SHA-256 recorded at the source; a mismatch stops the deploy rather than
-    installing something unknown.
+    that what arrived is what was sent. A release package carries a build-time
+    manifest.sha256; every listed file is checked against it and a mismatch
+    stops the deploy rather than installing something unknown. A source
+    checkout has no manifest, so the release ZIP checksum is the integrity
+    boundary and per-file verification is skipped.
 
     Then two checks that exist because both failed here before:
 
@@ -21,13 +23,14 @@
          the client is indistinguishable from a network fault -- so it is worth
          catching where the operator can see it.
 
-    Writes nothing outside this directory, except an explicit -ClientConfigOut.
-    The sandbox root is created under it.
+    Writes nothing outside this directory, except an explicit -SandboxRoot or
+    -ClientConfigOut. The sandbox root defaults to a sandbox subdirectory here.
 #>
 param(
     [string]$Root = $PSScriptRoot,
     [string]$BindIp = '127.0.0.1',
     [ValidateRange(1024, 65535)][int]$Port = 8099,
+    [string]$SandboxRoot = '',
     [switch]$EnableTier2,
     [switch]$EnableTier3,
     [switch]$SkipVerify,
@@ -38,45 +41,62 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Hashes recorded at the source. These are what "the upload arrived intact"
-# means -- a size check alone would pass on corrupted-but-same-length content.
-$Expected = @{
-    'rig_gateway\__init__.py'    = '735697d4248f4ea2cb3b3fa123e32c5324401ecf9efb49d79382fb74283a1b9a'
-    'rig_gateway\pathpolicy.py'  = '2a8792d026077c06b66d1af6b78797df3cb2eef525ffec75f45d6669e7e40e79'
-    'rig_gateway\server.py'      = '49b9aca4bbb55475d2b861f64e22a03c8a7e47eee728802327a2deb42020bd75'
-    'rig_gateway\context.py'     = 'fc1f9292bfa00f4decd64cb72c23f213a73fd3608347bf5a7a014ae3b3c4f0b9'
-    'rig_gateway\runtime.py'     = 'f93c17e6cb840fb1e3b3e288a924a7827e991756b54c97bef126e079a37b3f55'
-    'pyproject.toml'             = '0ea15f9bce9d42750f173133f29969589b1f4398cd92cdde6a1902d32691960b'
+# The package manifest is generated when the release ZIP is built, so it always
+# describes the bytes in that package. A source checkout has no manifest; in
+# that case the release ZIP checksum (SHA256SUMS.txt) is the integrity boundary
+# and per-file verification is skipped rather than compared against stale
+# hashes baked into this script.
+$manifestFile = Join-Path $Root 'manifest.sha256'
+$Expected = @{}
+if (Test-Path -LiteralPath $manifestFile -PathType Leaf) {
+    foreach ($line in Get-Content -LiteralPath $manifestFile) {
+        if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+            $relative = $Matches[2].Trim() -replace '/', '\'
+            $Expected[$relative] = $Matches[1].ToLower()
+        }
+    }
+    if ($Expected.Count -eq 0) {
+        throw 'manifest.sha256 is present but contains no usable hashes.'
+    }
 }
 
 $fail = @()
 if (-not $SkipVerify) {
-    Write-Host '=== verifying uploaded files against source hashes ==='
-    foreach ($rel in $Expected.Keys) {
-        $p = Join-Path $Root $rel
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
-            $fail += "missing: $rel"
-            continue
+    if ($Expected.Count -eq 0) {
+        Write-Host '=== no manifest.sha256; skipping per-file verification ==='
+        Write-Host '  (a release package carries manifest.sha256; verify the ZIP with SHA256SUMS.txt)'
+    } else {
+        Write-Host '=== verifying files against manifest.sha256 ==='
+        foreach ($rel in $Expected.Keys) {
+            $p = Join-Path $Root $rel
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+                $fail += "missing: $rel"
+                continue
+            }
+            $actual = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower()
+            $want = $Expected[$rel]
+            if ($actual -eq $want) {
+                Write-Host "  OK   $rel"
+            } else {
+                $fail += "HASH MISMATCH: $rel`n    want $want`n    got  $actual"
+            }
         }
-        $actual = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower()
-        $want = $Expected[$rel]
-        if ($actual -eq $want) {
-            Write-Host "  OK   $rel"
-        } else {
-            $fail += "HASH MISMATCH: $rel`n    want $want`n    got  $actual"
+        if ($fail.Count) {
+            Write-Host ''
+            $fail | ForEach-Object { Write-Host "  $_" }
+            throw 'Package verification failed. Nothing was installed or started.'
         }
+        Write-Host "  all $($Expected.Count) files verified by SHA-256"
     }
-    if ($fail.Count) {
-        Write-Host ''
-        $fail | ForEach-Object { Write-Host "  $_" }
-        throw 'Upload verification failed. Nothing was installed or started.'
-    }
-    Write-Host '  all files verified by SHA-256'
 }
 
 if ($VerifyOnly) {
     Write-Host ''
-    Write-Host 'VERIFY-ONLY: upload is intact; nothing installed, nothing started.'
+    if ($Expected.Count -eq 0) {
+        Write-Host 'VERIFY-ONLY: no manifest in this source tree; nothing installed, nothing started.'
+    } else {
+        Write-Host 'VERIFY-ONLY: package is intact; nothing installed, nothing started.'
+    }
     exit 0
 }
 
@@ -179,9 +199,15 @@ if ($ClientConfigOut) {
     Write-Host "  client config written: $ClientConfigOut"
 }
 
-$sandbox = Join-Path $Root 'sandbox'
-if (-not (Test-Path -LiteralPath $sandbox)) { New-Item -ItemType Directory -Path $sandbox | Out-Null }
-$env:RIG_SANDBOX_ROOT = $sandbox
+if (-not $SandboxRoot) {
+    $SandboxRoot = $env:RIG_SANDBOX_ROOT
+}
+if (-not $SandboxRoot) {
+    $SandboxRoot = Join-Path $Root 'sandbox'
+}
+if (-not (Test-Path -LiteralPath $SandboxRoot)) { New-Item -ItemType Directory -Path $SandboxRoot | Out-Null }
+$env:RIG_SANDBOX_ROOT = (Resolve-Path -LiteralPath $SandboxRoot).Path
+$sandbox = $env:RIG_SANDBOX_ROOT
 Write-Host "  sandbox root: $sandbox"
 
 # --- start ------------------------------------------------------------------

@@ -16,7 +16,7 @@
     success unless they match. A stale file is a failure, not a warning.
 
     Read-only by default: it deploys files and verifies them. It does not start
-    the server -- use Start-RigGateway.ps1 for that.
+    the server -- use Setup-Host.cmd (or the installed task) for that.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Source,
@@ -98,4 +98,4 @@ if ($missing.Count -or $extra.Count -or $diff.Count) {
 }
 
 Write-Host ("Deployed {0} files to {1} and verified every SHA-256 matches source." -f $srcHashes.Count, $Dest)
-Write-Host 'Next: run Start-RigGateway.ps1 from the destination.'
+Write-Host 'Next: run Setup-Host.cmd, or start the installed rig-gateway task.'
