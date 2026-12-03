@@ -169,33 +169,37 @@ function Undo-RigDeployment {
     }
 }
 
-function Stop-RigDeploymentProcess([string]$TargetRoot, [int]$PortNumber) {
-    # Stop only a listener whose command line points into this deployment. A
-    # scheduled task can be stopped while its child Python process keeps the
-    # port (and the venv files) alive; matching the path keeps an unrelated
-    # Python process out of scope.
-    if ($PortNumber -le 0) { return }
-    $targetPrefix = $TargetRoot.TrimEnd('\') + '\'
-    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $PortNumber -ErrorAction SilentlyContinue)
-    foreach ($listener in $listeners) {
-        $processId = [int]$listener.OwningProcess
-        $process = Get-CimInstance Win32_Process -Filter "ProcessId=$processId" -ErrorAction SilentlyContinue
-        if (-not $process) { continue }
-        $commandLine = [string]$process.CommandLine
-        if ($commandLine -and $commandLine.IndexOf($targetPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
-            Write-Host "Stopped gateway process: $processId"
-        }
+function Get-RigRuntimeManifestPaths {
+    $paths = @()
+    if ($env:RIG_RUNTIME_MANIFEST) { $paths += $env:RIG_RUNTIME_MANIFEST }
+    if ($env:LOCALAPPDATA) { $paths += Join-Path $env:LOCALAPPDATA 'rig-gateway\runtime.json' }
+    if ($env:SystemRoot) {
+        $paths += Join-Path $env:SystemRoot 'System32\config\systemprofile\AppData\Local\rig-gateway\runtime.json'
     }
-    # The task wrapper can outlive a stopped task after its child exits. Stop
-    # only a Run-Task.ps1 whose command line names this deployment.
-    $wrappers = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
-    foreach ($wrapper in $wrappers) {
-        $commandLine = [string]$wrapper.CommandLine
-        if (-not $commandLine -or $commandLine -notmatch 'Run-Task\.ps1') { continue }
-        if ($commandLine.IndexOf($targetPrefix, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-        Stop-Process -Id ([int]$wrapper.ProcessId) -Force -ErrorAction SilentlyContinue
-        Write-Host "Stopped task wrapper process: $($wrapper.ProcessId)"
+    return ($paths | Select-Object -Unique)
+}
+
+function Stop-RigDeploymentProcess([int]$PortNumber, [string]$Bind) {
+    # AGENTS rule: identify the gateway by the runtime manifest it wrote, never
+    # by matching command lines. A stopped task can leave its child holding the
+    # port; only a manifest whose pid owns this port is stopped.
+    if ($PortNumber -le 0) { return }
+    $listenerPids = @(Get-NetTCPConnection -State Listen -LocalPort $PortNumber -ErrorAction SilentlyContinue |
+        ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
+    if (-not $listenerPids.Count) { return }
+
+    foreach ($manifestPath in (Get-RigRuntimeManifestPaths)) {
+        $manifest = Read-RigJson $manifestPath
+        if (-not $manifest) { continue }
+        $manifestPid = Get-RigField $manifest 'pid'
+        $manifestPort = Get-RigField $manifest 'port'
+        $manifestHost = [string](Get-RigField $manifest 'host' '')
+        if (-not $manifestPid -or [int]$manifestPort -ne $PortNumber) { continue }
+        if ($Bind -and $manifestHost -and $manifestHost -ne $Bind) { continue }
+        $processId = [int]$manifestPid
+        if ($listenerPids -notcontains $processId) { continue }
+        Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+        Write-Host "Stopped gateway process from runtime manifest: $processId"
     }
 }
 
@@ -324,7 +328,7 @@ if ($Action -eq 'Uninstall') {
         $saved = Read-RigJson $pointer
         if ((Get-RigField $saved 'root') -eq $existing.Root) { Remove-Item -LiteralPath $pointer -Force }
     }
-    Stop-RigDeploymentProcess $existing.Root $existing.Port
+    Stop-RigDeploymentProcess $existing.Port $existing.BindIp
     if ($RemoveFiles) {
         $left = @()
         foreach ($item in @('rig_gateway', 'skills', 'deploy', '.venv', 'pyproject.toml', 'README.md',
@@ -434,7 +438,7 @@ try {
     if ($existingTask -and $existingTask.State -eq 'Running') {
         Stop-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
     }
-    Stop-RigDeploymentProcess $target $port
+    Stop-RigDeploymentProcess $port $bind
     for ($i = 0; $i -lt 15; $i++) {
         $held = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
         if (-not $held.Count) { break }
