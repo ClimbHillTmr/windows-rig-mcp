@@ -36,43 +36,49 @@ On the host, double-click `Open-Panel.cmd` at the deployment root (or keep the t
 
 A successful check matches the complete `tools/list` inventory, returns the hostname and sandbox path from `system_info`, confirms the hostname at `identity`, and exits with code 0. For a known Tier 2 or 3 deployment, use the corresponding `--tier`. If only the address is known, omit `--expect-hostname` and record that identity still needs confirmation. Use the configured client for HTTPS, mTLS, or an authenticated proxy. The repository verifier uses plain HTTP.
 
-## A host without Git
+## A host without Git or internet access
 
-1. On the client computer, obtain the full source archive for the intended revision. Record the revision and the archive hash from `Get-FileHash -Algorithm SHA256`. After transferring the archive, check that hash on the host and extract into a separate, owner-approved directory. The source root contains `pyproject.toml`, `README.md`, and `rig_gateway\` together. On industrial equipment, install in the owner-approved location; the MCP sandbox uses the approved directory (TestSim or 测试软件 on that rig). When using AweSun, close the file-transfer session before opening the desktop session.
-2. From that source root, follow the [first connection](../README.en.md#first-connection) steps to create a host-local virtual environment, install, and verify. Then bind to the private address as described above. Stop a foreground instance with Ctrl+C in its own window. To upgrade, prefer extracting the new version and running its `Setup-Host.cmd`: it finds the existing deployment, upgrades with a backup, and rolls back on failure. The manual path can still keep the previous directory, launch the new version, and verify the same endpoint and tier again; to roll back, launch from the previous directory.
-3. A release ZIP carries a build-time `manifest.sha256`; the installer verifies the package files against it. A source checkout has no such file, so `SHA256SUMS.txt` for the release ZIP is the integrity boundary and per-file verification is skipped. The command below performs verification only from a source root:
+1. **Online host without Git**: Download the intended Release ZIP on the client computer and record its SHA-256 hash (`Get-FileHash -Algorithm SHA256`). After transferring the archive, verify the matching hash on the host and extract into an owner-approved directory (on industrial rig `DESKTOP-AE2K3NN`, the MCP sandbox uses the approved TestSim directory while the gateway installation directory can stay separate). When using AweSun, close the file-transfer session before opening the desktop session.
+2. **Air-gapped / offline new Windows PC**: On an internet-connected Windows PC with a matching Python 3.10+ version/architecture, extract the source and run `Setup-Host.cmd -Action Bundle`. This downloads wheels for `setuptools`, `wheel`, and `rig-gateway[all]` into `wheelhouse\` and generates `manifest.sha256`. Copy the entire folder to the offline Windows PC (with Python 3.10+ preinstalled) and run:
+
+   ```powershell
+   .\Setup-Host.cmd -Offline -NoTailscale -BindIp <host-private-ip>
+   ```
+
+   The installer rebuilds `.venv` locally (even if a stale `.venv` was copied), installs packages offline from `wheelhouse\`, registers the background task, and verifies MCP.
+3. **Foreground launch or standalone package verification**: You can also follow the [manual foreground first connection](../README.en.md#manual-foreground-first-connection) steps (stop with Ctrl+C), or upgrade an existing deployment with `Setup-Host.cmd` (automatic backup and rollback). Both release ZIPs and offline bundles carry `manifest.sha256`; run standalone per-file hash verification from the root with:
 
    ```powershell
    .\deploy\Deploy-OnRig.ps1 -Root $PWD.Path -VerifyOnly
    ```
 
-To launch a verified bundle with the deployment script, run `.\deploy\Deploy-OnRig.ps1` from the same source root with `-Root $PWD.Path`, the intended `-BindIp`, and the deployed `-Port`. Omit `-VerifyOnly`. The script rechecks the package manifest, creates a `sandbox` subdirectory, and starts a foreground read-only instance by default. Use one launcher per listener. For normal installation, upgrade and removal, prefer `Setup-Host.cmd`, which manages the single `rig-gateway` task and `deployment.json`.
+To launch a verified bundle in the foreground via `.\deploy\Deploy-OnRig.ps1`, pass `-Root $PWD.Path`, `-BindIp`, and `-Port` without `-VerifyOnly` (it also consumes `wheelhouse\` automatically when present). For normal installation, upgrade, and removal, prefer `Setup-Host.cmd`, which manages the single `rig-gateway` task and `deployment.json`.
 
 ## Permissions
 
 | Expected tier | Startup setting | What to verify |
 |---|---|---|
-| 1 · 6 tools | Default | Health, host and system status, process list, directory and file reads. Reads use the service account’s permissions. |
-| 2 · 13 tools | `--enable-tier2` | Adds file writes, directory operations, copies on the host, and screenshots. To enable file-tool writes, set `RIG_SANDBOX_ROOT` in the server environment to the approved absolute directory. |
-| 3 · 16 tools | `--enable-tier3` | Adds `run_command`, `type_text`, and `press_keys`. Calling them also requires `RIG_ALLOW_TIER3=1` on the server. Shell commands inherit the service account’s operating system permissions. |
+| 1 · 6 tools | Default | Health, host and system status, process list, directory and file reads. Reads use the service account's permissions. |
+| 2 · 13 tools | `--enable-tier2` | Adds file writes, directory operations, copies on the host, and screenshots. Requires `RIG_SANDBOX_ROOT` (`-SandboxRoot`) set to an approved absolute directory. |
+| 3 · 16 tools | `--enable-tier3` | Adds `run_command`, `type_text`, and `press_keys`. Also requires `RIG_ALLOW_TIER3=1` (`-AllowTier3`). Shell commands inherit the service account's OS permissions. |
 
 The unified installer and task runner both refuse Tier 2/3 without a sandbox, so the installation directory is never used as one by accident.
 
-- **Files.** `Setup-Host.cmd -Tier 2 -SandboxRoot '<approved-directory>'` records the directory in the task environment; a manual launch sets `RIG_SANDBOX_ROOT`. Check `policy.sandbox_root` with `host_status`. Supply full paths to file tools. Replacing an existing file with `write_file` requires the caller’s `overwrite=True` and the server’s `RIG_ALLOW_OVERWRITE=1`. Directory deletion requires explicit `recursive=True`. Both paths for `transfer_in` and `transfer_out` are on the host. Use a separate file-transfer channel for binary uploads or downloads between machines.
-- **Desktop.** Install desktop dependencies from the host repository root with `.\.venv\Scripts\python.exe -m pip install -e ".[all]"`. Screenshots capture the active display and keystrokes reach the foreground window. Use a signed-in, unlocked interactive session and designate one person to send input.
+- **Files.** `Setup-Host.cmd -Tier 2 -SandboxRoot '<approved-directory>'` records the directory in the task environment; a manual launch sets `RIG_SANDBOX_ROOT`. Check `policy.sandbox_root` with `host_status`. Supply full paths to file tools. Replacing an existing file with `write_file` requires the caller's `overwrite=True` and the server's `RIG_ALLOW_OVERWRITE=1`. Directory deletion requires explicit `recursive=True`. Both paths for `transfer_in` and `transfer_out` are on the host. Use a separate file-transfer channel for binary uploads or downloads between machines.
+- **Desktop.** Tier 2/3 setup installs `.[all]` desktop dependencies automatically (or run `.\.venv\Scripts\python.exe -m pip install -e ".[all]"` manually). Screenshots capture the active display and keystrokes reach the foreground window. Use a signed-in, unlocked interactive session (the default hidden `-Mode Logon` task preserves interactive `WinSta0` visibility, whereas a `-Mode Startup` boot task runs in Session 0 and refuses desktop tools with `SESSION_NOT_INTERACTIVE`).
 - **Multiple users.** Everyone connecting to one instance sees its configured tools. To separate access, run read-only and operator instances on different ports and allow the appropriate users to reach each port. Industrial axis motion, servo parameter changes, and printhead firing require separate operator authorization.
 
 ## Troubleshooting
 
-Run `Doctor.cmd` on the host, or `Doctor.cmd -Role Client -Record <record>` on the client. It reports the first failing layer in order: task, listener, HTTP, MCP inventory, logs.
+Run `Doctor.cmd` on the host, or `Doctor.cmd` on the client (it auto-detects a clipboard `rig1:` code or sibling `rig-connection.json`, or pass `-Role Client -ConnectCode "<rig1:...>"`). It reports the first failing layer in order: **task, listener, Windows Firewall, `/healthz`, MCP inventory + client entries, and newest logs**.
 
 | First failing step | Where to look |
 |---|---|
 | Host unreachable | On the client computer, check the private network, target address, and sharing state. For Tailscale, test the route separately with `tailscale ping <host-ip>`. |
-| TCP connection fails | Check the host process, bind address, deployed port, and firewall. A loopback listener is reachable only on the host. |
-| TCP connects, HTTP times out or closes | Inspect the host console and proxy logs. An undrained output pipe, console text selection, or a stalled process can cause a timeout. For a closed connection, also inspect intermediary and auth settings. |
+| TCP connection fails or times out | Check the host process, bind address, deployed port, and **Windows Firewall**. After a non-admin install on a new Windows PC, run `Setup-Host.cmd -Action Firewall` once as Administrator on the host to allow private/Tailscale TCP. A loopback listener is reachable only on the host. |
+| TCP connects, HTTP times out or closes | Inspect `startup-logs\` on the host and ensure any client HTTP proxy bypasses `100.64.0.0/10` and private LAN ranges. Never drag-select text in a manual foreground console window (QuickEdit freeze). |
 | HTTP responds, initialization or auth fails | Check the `/mcp` path, Streamable HTTP transport, and expected authentication method. |
-| Unexpected `tools/list` | Compare the running process’s flags, the port the client reached, and the expected tier. Establish a fresh MCP session. |
-| Hostname mismatch, unset sandbox, or blank screenshot | Confirm identity before proceeding on a mismatch. Check the running process’s sandbox before file operations. For a blank screenshot, inspect the host’s active desktop session. |
+| Unexpected `tools/list` | Compare the running process's flags, the port the client reached, and the expected tier (rerun `Setup-Client.cmd` to resync Codex / Claude / Cursor / Gemini / VS Code), then establish a fresh MCP session. |
+| Hostname mismatch, unset sandbox, or desktop refusal | Confirm identity before proceeding on a mismatch. Check `policy.sandbox_root` before file operations. If screenshots or printers fail, verify `host_status.identity.interactive` is `true` (not a Session 0 boot task). |
 
 Record the first failed step, its observed result, and any fields still unverified. For the complete tool inventory and agent procedure, see the [operating skill](../skills/rig-remote-ops/SKILL.md).

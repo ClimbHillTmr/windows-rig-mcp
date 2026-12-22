@@ -1,0 +1,13 @@
+{
+  "status": "started_pending_external_verification",
+  "backup": "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\rollback-command-timeout-20261026",
+  "old_pid": 2636,
+  "hashes": {
+    "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\rig_gateway\\server.py": "6e8189f321f1033e2213910f04ac6d6a3198d657fc12978f230d856042ced92e",
+    "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\Deploy-OnRig.ps1": "96b573ad655ffb3ab1a4d37eef647b1f0e35dc00e13469f5c1d2a0e8026ef217"
+  },
+  "time": 1793021494.0524058,
+  "restart_worker_pid": 11220,
+  "end_task": 0,
+  "run_task": 0
+}

@@ -2,13 +2,13 @@
 
 **简体中文** · [English](README.en.md)
 
-Windows Rig MCP 是一个自托管的 MCP 服务，让 Codex 和 Claude Code 通过私网连接 Windows 测试设备。默认只读，你可以让 AI 查看真机状态、列出进程、浏览目录和读取文件。需要截图或在指定沙箱内写入文件时，由操作员在目标机启用相应权限。
+Windows Rig MCP 是一个自托管的 MCP 服务，让 **Codex**、**Claude Code**、**Cursor**、**Gemini CLI** 和 **VS Code** 通过私网安全连接 Windows 测试设备。默认只读（**Tier 1**），你可以让 AI 查看真机状态、列出进程、浏览目录和读取文件；需要截图或在指定沙箱内写入文件（**Tier 2**），或开启双钥匙命令与键盘输入（**Tier 3**）时，由操作员在目标机显式授权启用。
 
 网关运行在**目标机**，AI 客户端运行在**使用机**。两台电脑可通过 Tailscale 或局域网/VPN 接入，各自双击根目录的一键部署入口。安装后的命令和 MCP 连接条目名均为 `rig-gateway`。[完整文档索引](docs/README.md)
 
-## 通过 Tailscale 一键接入
+## 新 Windows 电脑一键部署
 
-在两台电脑上下载并完整解压[Windows 发布包](https://github.com/ClimbHillTmr/windows-rig-mcp/releases/latest/download/rig-gateway-windows.zip)，或使用同一版本的 Git 检出。请长期保留目标机上的安装目录。首次安装需要网络；缺少依赖时脚本通过 Windows 包管理器 WinGet 安装。按窗口提示完成安装授权和 Tailscale 登录。
+在两台电脑上下载并完整解压[Windows 发布包](https://github.com/ClimbHillTmr/windows-rig-mcp/releases/latest/download/rig-gateway-windows.zip)，或使用同一版本的 Git 检出。请长期保留目标机上的安装目录。首次联网安装缺少依赖时，脚本通过 WinGet 自动安装并刷新环境（自动绕过 Windows Store 空壳别名，损坏或跨机复制的 `.venv` 会自动重建）；无外网的新机器支持先在联网机运行 `Setup-Host.cmd -Action Bundle` 生成离线依赖包。
 
 | 顺序 | 在哪里操作 | 运行什么 | 完成标志 |
 |---|---|---|---|
@@ -17,15 +17,30 @@ Windows Rig MCP 是一个自托管的 MCP 服务，让 Codex 和 Claude Code 通
 | 3 | 目标机 | [Open-Panel.cmd](Open-Panel.cmd) | 打开真机连接面板，一键复制地址或 `rig1:` 连接码、管理 Tailscale 与自启动 |
 | 4 | 任一端 | [Doctor.cmd](Doctor.cmd) | 任务、监听、防火墙、`/healthz`、MCP 工具清单和日志逐层检查，给出一个结论 |
 
-**目标机。** 入口准备 Tailscale 和可用 Python 3.10+（自动绕过 Windows Store 空壳别名，遇到跨机复制或损坏的 `.venv` 会自动重建），安装网关、注册**唯一的**隐藏窗口后台登录任务 `rig-gateway` 并立即启动 **Tier 1，只读**。管理员运行时自动配置仅限私网与 Tailscale 入站的 Windows 防火墙规则；普通用户安装后如需放行防火墙，由管理员运行一次 `Setup-Host.cmd -Action Firewall`。无外网的新机器支持先在联网机执行 `Setup-Host.cmd -Action Bundle` 生成离线 `wheelhouse\` 包，再在目标机运行 `Setup-Host.cmd -Offline -NoTailscale -BindIp <私网IP>`。已有部署时，`Setup-Host.cmd` 执行带备份和失败回滚的升级，并自动迁移旧的 `rig-gateway-user` / `rig-gateway-logon` 任务。默认端口为 `8099`。需要指定端口、权限或启动方式时，从仓库根目录运行：
+### 目标机常见部署场景速查
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File deploy/Setup-Windows.ps1 -Role Host -Port 8100 -Tier 2 -SandboxRoot '<批准目录>'
-```
+在目标 Windows 电脑解压后的根目录执行：
 
-Tier 2/3 新安装必须显式传入 `-SandboxRoot`；升级已有 Tier 2/3 部署时复用 `deployment.json` 中记录的沙箱。安装器不会默认把部署目录当沙箱；程序安装目录可以放在机主批准的应用目录，不需要与沙箱相同。Tier 3 还必须显式传入 `-AllowTier3`；这是命令执行和键盘输入的第二把钥匙。`-Mode Startup` 使用 SYSTEM 开机任务，需要管理员终端，且没有交互桌面。`-NoTailscale`（可选 `-BindIp <私网IPv4>`）可改用局域网或其他 VPN。工业真机 `DESKTOP-AE2K3NN` 的批准沙箱是 `C:\Users\admin\Desktop\TestSim`（或 `测试软件`）；这是该机的 site policy，不是通用默认。
+| 部署场景 | 目标机命令 | 说明 |
+|---|---|---|
+| **标准联网新机（Tailscale，只读）** | 直接双击 `Setup-Host.cmd` | 自动补齐 Python / Tailscale，注册隐藏窗口登录任务（默认端口 `8099`），自动复制 `rig1:` 连接码 |
+| **指定安装目录 + Tier 2 受控沙箱** | `.\Setup-Host.cmd -Root "C:\RigGateway" -Port 8100 -Tier 2 -SandboxRoot "C:\RigSandbox"` | 程序目录（`C:\RigGateway`）与可写沙箱（`C:\RigSandbox`）严格分离 |
+| **局域网 / 已有 VPN（免 Tailscale）** | `.\Setup-Host.cmd -NoTailscale`（可选 `-BindIp 192.168.1.50`） | 自动选择本机局域网私网 IPv4；使用机接入时也会自动跳过 Tailscale |
+| **同机回环试用** | `.\Setup-Host.cmd -NoTailscale -BindIp 127.0.0.1` | 仅监听本机回环后台运行，无需专网或防火墙放行 |
+| **无外网 / 内网隔离新电脑** | 1. 联网机：`.\Setup-Host.cmd -Action Bundle`<br>2. 离线新机：`.\Setup-Host.cmd -Offline -NoTailscale -BindIp <私网IP>` | 联网机打包 `wheelhouse\*.whl` 与 `manifest.sha256`；离线新机仅需已预装 Python 3.10+ |
+| **放行 Windows 防火墙（管理员）** | `.\Setup-Host.cmd -Action Firewall` | 普通用户安装后若远端连接被防火墙拦截，用管理员终端运行一次即可（仅放行 `100.64.0.0/10` 与 RFC1918 私网） |
 
-**使用机。** 目标机生成的 `rig1:` 连接码会自动复制到目标机剪贴板，也可私下传递 `rig-connection.json`。在使用机双击 `Setup-Client.cmd`：自动识别剪贴板 `rig1:` 连接码或同目录 `rig-connection.json`（直接回车采用，也可粘贴连接码或输入 `B` 浏览文件）；目标为局域网或回环 IP 时自动跳过 Tailscale。配置前先核对 Windows 主机名、完整工具清单和沙箱，支持一键注册 **Codex**、**Claude Code**、**Cursor**、**Gemini CLI**、**VS Code** 或仅打印通用 MCP 配置。客户端只拿到连接码时，用 `Doctor.cmd -Role Client -ConnectCode "<连接码>"`（或复制连接码后直接运行 `Doctor.cmd`）诊断。记录和连接码含私网地址和部署信息，请通过可信渠道传递。
+### 目标机与使用机细节说明
+
+- **目标机后台与权限边界**：默认 `-Mode Logon` 注册唯一的隐藏窗口登录任务 `rig-gateway`（不弹出易误关或误点冻结的控制台黑框，同时完整保留 `WinSta0` 交互桌面可见性供截图和用户打印机使用）。`-Mode Startup` 使用 `SYSTEM` 开机任务，需管理员终端，运行于无交互桌面的 Session 0（截图与按键工具会以 `SESSION_NOT_INTERACTIVE` 明确拒绝）。Tier 2/3 新安装必须显式传入绝对路径 `-SandboxRoot`，升级时自动复用 `deployment.json` 中记录的沙箱；Tier 3 还需显式传入 `-AllowTier3` 作为第二把钥匙。工业真机 `DESKTOP-AE2K3NN` 的批准沙箱为 `C:\Users\admin\Desktop\TestSim`（或 `测试软件`），属该机现场策略而非通用默认。
+- **使用机零摩擦接入（`Setup-Client.cmd`）**：双击后自动识别剪贴板中的 `rig1:` 连接码或同目录 `rig-connection.json`（直接回车采用，也可粘贴连接码或输入 `B` 浏览文件；首尾多余引号或空格自动清理）。写入配置前先执行实时 MCP 握手，核对 **Windows 主机名**、**完整工具清单**（6 / 13 / 16 个工具）与**沙箱策略**，支持一键写入并校验：
+  - `1` **Codex**（自动安装 CLI、写入配置并建立新连接核验工具发现）
+  - `2` **Claude Code**（自动安装 CLI、注册或更新 URL 并确认 `Connected`）
+  - `3` **Cursor**（原子合并至 `~/.cursor/mcp.json` 并读回校验）
+  - `4` **Gemini CLI**（原子合并 `httpUrl` 至 `~/.gemini/settings.json` 并读回校验）
+  - `5` **VS Code**（原子合并至 `%APPDATA%\Code\User\mcp.json` 并读回校验）
+  - `6` **Generic**（打印标准 `mcpServers` 配置供其他客户端粘贴）
+  记录和连接码含私网地址与部署信息，请通过可信渠道传递。
 
 ### 多设备与多账号
 
@@ -49,9 +64,9 @@ Tier 2/3 新安装必须显式传入 `-SandboxRoot`；升级已有 Tier 2/3 部�
 
 仅验收已有连接时，使用[只读验收提示词](docs/ai-connect.md)，检查工具列表、主机名和沙箱。
 
-## 首次连接
+## 手动前台首次连接
 
-**同机试用可以不用 Tailscale。** 在已安装 Python 3.10+ 的 Windows 机器上，从源码根目录运行：
+**同机试用也可以直接在终端前台启动，无需注册计划任务。** 在已安装 Python 3.10+ 的 Windows 机器上，从源码根目录运行：
 
 ```powershell
 python -m venv .venv
@@ -65,29 +80,32 @@ python -m venv .venv
 
 | 症状或需求 | 检查什么 |
 |---|---|
-| 目标机本地可用，使用机失败 | 两端登录状态、设备邀请或共享、端口访问规则和实际监听地址。[按现象排障](docs/operations.md#故障排查) |
-| 端口发生变化 | 在目标机重新生成连接记录。Codex 可以核对身份和权限后更新本地 URL；Claude Code 遇到不同 URL 会提示检查已有条目。[Codex 端口修复](docs/reliability.md#自动修复-codex-端口) |
-| 需要写文件、截图或远程输入 | Tier 1 提供 6 个只读工具；Tier 2 共 13 个；Tier 3 共 16 个，执行命令和输入还需服务端显式授权。网关 HTTP 本身无身份认证，应通过私网访问规则限定使用者。[权限与沙箱](docs/operations.md) |
-| 服务“活着”但截图、输入或打印不可用 | 先看 `host_status` 的 `identity.session_id`、`identity.interactive` 和 `mode.scope`。开机任务以 SYSTEM 运行在 session 0：没有可见桌面，也没有当前用户的打印机。`health` 工具与 `/healthz` 返回同样的信息。 |
+| 目标机本地可用，使用机连接超时 | 在目标机运行 `Doctor.cmd` 检查防火墙状态（管理员运行 `Setup-Host.cmd -Action Firewall` 放行私网/Tailscale TCP 端口）、两端登录状态、设备邀请或共享及端口访问规则。[按现象排障](docs/operations.md#故障排查) |
+| 端口发生变化 | 在目标机运行 `Setup-Host.cmd -Action Export` 重新生成并复制 `rig1:` 连接码，再在使用机运行 `Setup-Client.cmd` 自动核验并更新客户端 URL。[Codex 端口修复](docs/reliability.md#自动修复-codex-端口) |
+| 需要写文件、截图或远程输入 | Tier 1 提供 6 个只读工具；Tier 2 共 13 个；Tier 3 共 16 个，执行命令和输入还需服务端显式授权（`-AllowTier3` / `RIG_ALLOW_TIER3=1`）。网关 HTTP 本身无身份认证，应通过私网访问规则限定使用者。[权限与沙箱](docs/operations.md#权限设置) |
+| 服务“活着”但截图、输入或打印不可用 | 先看 `host_status` 的 `identity.session_id`、`identity.interactive` 和 `mode.scope`。开机任务（`-Mode Startup`）以 SYSTEM 运行在 session 0：没有可见桌面，也没有当前用户的打印机。`health` 工具与 `/healthz` 返回同样的信息。 |
 
-`host_status` 返回 `identity`（用户、会话、桌面可见性、完整性级别）、`mode`（手动 / 开机 / 登录启动）、`runtime`（版本、进程、端口、运行清单）与 `health`（交互桌面、Spooler、默认打印机）四块。桌面类工具在非交互会话会直接以 `SESSION_NOT_INTERACTIVE` 拒绝，而不是在更深处报一个无关错误。
+`host_status` 返回 `identity`（用户、会话、桌面可见性、完整性级别）、`mode`（手动 / 开机 / 登录启动）、`runtime`（版本、进程、创建时间、端口、运行清单）与 `health`（交互桌面、Spooler、默认打印机）四块。桌面类工具在非交互会话会直接以 `SESSION_NOT_INTERACTIVE` 拒绝，而不是在更深处报一个无关错误。
 
-服务启动时写入运行清单（`RIG_RUNTIME_MANIFEST` 可指定路径），记录 pid、会话、端口和启动方式。管理脚本按清单识别进程；不要用命令行字符串匹配来判定“哪个是网关”，那会把执行匹配的脚本自己也选进去。
+服务启动时原子写入运行清单（`RIG_RUNTIME_MANIFEST` 可指定路径），记录 `pid`、`process_create_time`（带 Win32 `GetProcessTimes` 标准库回退，防止 Windows PID 复用误判）、会话、端口和启动方式。管理脚本严格按清单与监听端口识别进程，绝不用命令行字符串匹配误杀自身。`startup-logs\` 自动轮转保留最新 40 份启动日志。
 
-## 端口、升级与回滚
+## 端口、升级与常用管理动作
 
-已有任务时，以 `deployment.json` 和任务保存的端口为准。全新安装才默认使用 `8099`。显式 `-Port` 用于新建部署；参数与已有任务冲突、端口仍被占用时，安装会停止并提示处理，不会静默启动第二实例。
+已有任务时，以 `deployment.json` 和任务保存的端口为准；全新安装才默认使用 `8099`。主动传入新 `-Port` 迁移端口时，安装器会先按运行清单停止旧端口监听进程再更新任务；端口若被其他无关程序占用则会停止并提示处理，不会静默启动第二实例。
 
-**升级。** 把新版本解压到任意目录，运行其中的 `Setup-Host.cmd`。它会通过 `deployment.json` 或现有任务找到原部署，停止任务、备份源码和任务 XML、把新源码装入原目录、更新虚拟环境、重启并做 MCP 验收。任一步失败会自动恢复任务和文件；备份位于部署目录的 `backups\<时间戳>`。也可以显式运行 `Setup-Host.cmd -Action Upgrade`。旧的 `rig-gateway-user` / `rig-gateway-logon` 任务只保留一个受支持的 `rig-gateway`，其余在验收成功后移除。
+- **平滑升级与自动回滚**：把新版本解压到任意目录，双击其中的 `Setup-Host.cmd`（或显式传 `-Action Upgrade`）。它会通过 `deployment.json` 或现有任务找到原部署，停止任务、备份源码和任务 XML（保存在 `backups\<时间戳>`）、把新源码装入原目录、按需自愈或更新虚拟环境、重启并做完整 MCP 验收；任一步失败会自动恢复原任务和文件。旧的 `rig-gateway-user` / `rig-gateway-logon` 任务会在验收成功后自动清理，只保留唯一的 `rig-gateway` 任务。
+- **管理动作速查（`Setup-Host.cmd -Action <动作>`）**：
+  - `Status`：显示部署目录、版本、端点、Tier、自启动方式、沙箱、任务状态、监听、防火墙状态与 `/healthz`。
+  - `Export`：重新实时验证端点并导出 `rig-connection.json` 与 `rig1:` 连接码（自动写入剪贴板）。
+  - `Firewall`：管理员终端下创建或更新仅限私网与 Tailscale 入站的 TCP 防火墙规则。
+  - `Bundle`：在联网机将 `setuptools`、`wheel` 与 `rig-gateway[all]` 全部依赖下载至 `wheelhouse\` 并生成 `manifest.sha256`，制作可离线部署的完整目录。
+  - `Doctor`：执行目标机分层诊断（等价于双击 `Doctor.cmd`）。
+  - `Uninstall`：停止服务并仅移除本安装器创建的计划任务与防火墙规则；加 `-RemoveFiles` 同时删除部署程序文件（保留 `sandbox` 和 `rig-connection.json`）。
 
-**查看与导出。** `Setup-Host.cmd -Action Status` 显示版本、端点、Tier、任务、监听和 `/healthz`；`-Action Export` 重新生成记录和连接码；`-Action Doctor` 与 `Doctor.cmd` 等价；`-Action Uninstall` 只移除本安装器创建的任务，加 `-RemoveFiles` 才删除部署文件（保留 `sandbox` 和连接记录）。
-
-遇到“刚修好又变回去”，按顺序核对目标机任务、`deployment.json`、导出的连接记录、客户端实际条目和共享配置管理器。主动迁移端口后，在目标机重新导出记录和连接码，同时更新管理器里对应服务的 URL，再运行使用机入口。Codex 支持核验后自动修复端口；Claude Code 若仍是旧 URL，需要更新用户条目，再用 `claude mcp get rig-gateway` 确认 `Connected`。
-
-从 [Releases](https://github.com/ClimbHillTmr/windows-rig-mcp/releases) 下载指定版本的 ZIP 和 `SHA256SUMS.txt`，用 `(Get-FileHash .\rig-gateway-windows.zip -Algorithm SHA256).Hash` 对照摘要后解压。发布包内另有安装器使用的 `manifest.sha256`；源码检出没有该文件时会跳过逐文件校验，以 ZIP 摘要为完整性边界。维护者更新包版本并推送匹配的 `vX.Y.Z` 标签后，Windows 测试通过才会发布 ZIP 和摘要；在分支上手动运行 Action 可以单独验收。
+从 [Releases](https://github.com/ClimbHillTmr/windows-rig-mcp/releases) 下载指定版本的 ZIP 和 `SHA256SUMS.txt`，用 `(Get-FileHash .\rig-gateway-windows.zip -Algorithm SHA256).Hash` 对照摘要后解压。发布包内附带 `manifest.sha256` 供安装器逐文件校验；源码检出没有该文件时跳过逐文件校验，以 ZIP 摘要为完整性边界。
 
 ## 开发与许可
 
-在仓库根目录运行 `python -m pytest tests -q`。Windows 面板测试使用 `powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests/test_operator_panel.ps1`。发布包清单由 `python deploy/New-PackageManifest.py .` 生成，CI 会先校验再打包。
+在仓库根目录运行 `python -m pytest tests -q`。Windows 面板测试使用 `powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests/test_operator_panel.ps1`。发布包清单由 `python deploy/New-PackageManifest.py .` 生成，CI 在 `main` 推送、PR 及版本标签发布时都会先完成校验再打包。
 
 服务端使用 Python MCP SDK。工具设计参考 `dddabtc/winremote-mcp` 及其致谢的 `CursorTouch/Windows-MCP`，操作技能与验证器源自 `ClimbHillTmr/remote-win-mcp`。旧工具名可使用 `--profile vendor` 验证。[MIT 许可证](LICENSE)

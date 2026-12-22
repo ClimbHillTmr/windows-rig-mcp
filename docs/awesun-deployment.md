@@ -7,11 +7,10 @@
 ## 1. 准备两条通道
 
 - 控制端：可用的 AweSun 客户端及已授权的文件、桌面会话。若通过本地 REST/MCP 操作，分别确认 file 和 desktop 插件状态为 `success`；连接请求成功不等于会话可用。凭据仅在本地配置，不放入脚本或日志。
-- 目标端：Windows PowerShell 5.1、Python 3.10 或更新版本。安装 `mcp`、`psutil`；需要截图或键盘输入时另装 `pillow`、`pyautogui`。建议在目标部署目录创建自己的虚拟环境，不要从别的机器复制 `.venv`。
-- 网络：两端加入同一私有网络，ACL/防火墙允许所选 TCP 端口。不要向公网开放此服务；服务本身没有认证。实际允许谁访问，应由私有网络 ACL 或前置认证代理决定。
+- 目标端：Windows PowerShell 5.1、Python 3.10 或更新版本（自动绕过 `WindowsApps` 商店空壳别名）。安装 `mcp`、`psutil`；需要截图或键盘输入时另装 `pillow`、`pyautogui`。统一安装器遇到跨机复制或损坏的 `.venv` 会自动清理并在本地重建。
+- 离线工控目标机：可先在联网机运行 `Setup-Host.cmd -Action Bundle`，自动生成 `wheelhouse\*.whl` 完整离线依赖与 `manifest.sha256`；随包上传至目标机后，`Setup-Host.cmd -Offline` 与 `Deploy-OnRig.ps1` 均会自动从 `wheelhouse\` 零网络安装。
+- 网络与防火墙：两端加入同一私有网络，ACL 与 Windows 防火墙允许所选 TCP 端口（管理员终端可运行 `Setup-Host.cmd -Action Firewall` 自动配置仅放行 `100.64.0.0/10` 与 RFC1918 私网的入站规则，绝不向公网开放）。
 - 桌面启动和按键工具需要已登录、可交互的 Windows 会话。登录欢迎页尚未完成时先等待；锁屏恢复依靠 AweSun/机主，rig-gateway 不能解锁。
-
-部署脚本检查 `mcp`、`psutil`，缺少时会尝试用 pip 安装；离线目标应提前准备依赖。脚本优先使用部署根目录的 `.venv\Scripts\python.exe`，最后尝试 PATH 上的 `python`。截图/键盘依赖应提前安装好。
 
 ## 2. 用 AweSun 上传部署文件
 
@@ -49,9 +48,9 @@ pause
 
 | PowerShell 部署参数 | 注册工具 | 行为 |
 |---|---:|---|
-| 不加权限开关 | 5 | 只读：状态、系统、进程、目录、文件读取 |
-| `-EnableTier2` | 12 | 加截图与受沙箱约束的文件操作 |
-| `-EnableTier3` | 15 | 包含 Tier-2，并加命令执行与键盘输入 |
+| 不加权限开关 | 6 | 只读：健康检查（`health`）、主机状态、系统、进程、目录、文件读取 |
+| `-EnableTier2` | 13 | 包含 Tier 1，并加截图与受沙箱约束的文件操作（须指定 `-SandboxRoot`） |
+| `-EnableTier3` | 16 | 包含 Tier 2，并加命令执行与键盘输入（须指定 `-SandboxRoot`） |
 
 `-EnableTier3` 是部署者明确授权的选择；包装脚本会设置 `RIG_ALLOW_TIER3=1` 并传 `--enable-tier3`。直接使用 Python CLI 启动时，必须自行同时设置环境变量和 CLI 开关。不要误以为部署包装器还要求额外手工设置一次环境变量。
 

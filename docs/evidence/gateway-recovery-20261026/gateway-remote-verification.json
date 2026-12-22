@@ -1,0 +1,143 @@
+{
+  "endpoint": "http://100.69.227.111:8100/mcp",
+  "checked_at": "2026-10-26T21:34:26+0800",
+  "initialize": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "capabilities": {
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "listChanged": false,
+          "subscribe": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "protocolVersion": "2024-11-05",
+      "serverInfo": {
+        "name": "rig-gateway",
+        "version": ""
+      }
+    }
+  },
+  "command_schema": {
+    "properties": {
+      "command": {
+        "title": "Command",
+        "type": "string"
+      },
+      "timeout_s": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Timeout S"
+      },
+      "timeout": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Timeout"
+      }
+    },
+    "required": [
+      "command"
+    ],
+    "type": "object",
+    "title": "run_commandArguments"
+  },
+  "system_info": {
+    "system": "Windows 10 (AMD64)",
+    "hostname": "DESKTOP-AE2K3NN",
+    "cpu_percent": 0.4,
+    "cpu_cores": 8,
+    "memory_percent": 43.6,
+    "disk_percent": 33.8,
+    "uptime_seconds": 19961,
+    "sandbox_root": "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\sandbox"
+  },
+  "source_sha256": "6e8189f321f1033e2213910f04ac6d6a3198d657fc12978f230d856042ced92e",
+  "echo": {
+    "command": "echo REMOTE_PATCH_OK",
+    "returncode": 0,
+    "stdout": "REMOTE_PATCH_OK\r\n",
+    "stderr": "",
+    "timed_out": false,
+    "timeout_s": 3,
+    "elapsed_s": 0.02,
+    "stdout_truncated": false,
+    "stderr_truncated": false,
+    "cleanup_pending_pids": [],
+    "cleanup_scope": "not_required"
+  },
+  "concurrent_read_seconds": 1.563,
+  "timeout": {
+    "command": "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\.venv\\Scripts\\python.exe -I -c \"import time; print('REMOTE_PARTIAL',flush=True); time.sleep(30)\"",
+    "returncode": 15,
+    "stdout": "REMOTE_PARTIAL\r\n",
+    "stderr": "",
+    "timed_out": true,
+    "timeout_s": 2,
+    "elapsed_s": 2.025,
+    "stdout_truncated": false,
+    "stderr_truncated": false,
+    "cleanup_pending_pids": [],
+    "cleanup_scope": "observed_process_tree"
+  },
+  "timeout_wall_seconds": 2.782,
+  "after_timeout": {
+    "command": "echo REMOTE_AFTER_TIMEOUT",
+    "returncode": 0,
+    "stdout": "REMOTE_AFTER_TIMEOUT\r\n",
+    "stderr": "",
+    "timed_out": false,
+    "timeout_s": 3,
+    "elapsed_s": 0.016,
+    "stdout_truncated": false,
+    "stderr_truncated": false,
+    "cleanup_pending_pids": [],
+    "cleanup_scope": "not_required"
+  },
+  "task": {
+    "command": "schtasks /query /tn rig-gateway /fo LIST",
+    "returncode": 0,
+    "stdout": "\r\n\u6587\u4ef6\u5939: \\\r\n\u4e3b\u673a\u540d:       DESKTOP-AE2K3NN\r\n\u4efb\u52a1\u540d:       \\rig-gateway\r\n\u4e0b\u6b21\u8fd0\u884c\u65f6\u95f4: N/A\r\n\u6a21\u5f0f:         \u6b63\u5728\u8fd0\u884c\r\n\u767b\u5f55\u72b6\u6001:     \u4ea4\u4e92\u65b9\u5f0f/\u540e\u53f0\u65b9\u5f0f\r\n",
+    "stderr": "",
+    "timed_out": false,
+    "timeout_s": 5,
+    "elapsed_s": 0.037,
+    "stdout_truncated": false,
+    "stderr_truncated": false,
+    "cleanup_pending_pids": [],
+    "cleanup_scope": "not_required"
+  },
+  "patch_receipt": {
+    "status": "started_pending_external_verification",
+    "backup": "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\rollback-command-timeout-20261026",
+    "old_pid": 2636,
+    "hashes": {
+      "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\rig_gateway\\server.py": "6e8189f321f1033e2213910f04ac6d6a3198d657fc12978f230d856042ced92e",
+      "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\Deploy-OnRig.ps1": "96b573ad655ffb3ab1a4d37eef647b1f0e35dc00e13469f5c1d2a0e8026ef217"
+    },
+    "time": 1793021494.0524058,
+    "restart_worker_pid": 11220,
+    "end_task": 0,
+    "run_task": 0
+  },
+  "status": "PASS"
+}

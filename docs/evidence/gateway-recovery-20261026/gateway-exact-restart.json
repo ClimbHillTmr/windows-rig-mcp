@@ -1,0 +1,58 @@
+{
+  "status": "restart_requested",
+  "targets": [
+    {
+      "pid": 2636,
+      "created": 1793001926.2086198,
+      "cmdline": [
+        "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\.venv\\Scripts\\python.exe",
+        "-m",
+        "rig_gateway.server",
+        "--transport",
+        "streamable-http",
+        "--host",
+        "100.69.227.111",
+        "--port",
+        "8100",
+        "--enable-tier3"
+      ]
+    },
+    {
+      "pid": 10196,
+      "created": 1793001926.1645575,
+      "cmdline": [
+        "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\.venv\\Scripts\\python.exe",
+        "-m",
+        "rig_gateway.server",
+        "--transport",
+        "streamable-http",
+        "--host",
+        "100.69.227.111",
+        "--port",
+        "8100",
+        "--enable-tier3"
+      ]
+    },
+    {
+      "pid": 8256,
+      "created": 1793001894.418059,
+      "cmdline": [
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015\\Deploy-OnRig.ps1",
+        "-Root",
+        "C:\\Users\\admin\\Desktop\\TestSim\\_rg_deploy_20261015",
+        "-BindIp",
+        "100.69.227.111",
+        "-Port",
+        "8100",
+        "-EnableTier3"
+      ]
+    }
+  ],
+  "end_task": 0,
+  "run_task": 0
+}

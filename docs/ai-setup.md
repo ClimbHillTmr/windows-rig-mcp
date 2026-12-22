@@ -9,7 +9,7 @@
 ```text
 请从零完成 rig-gateway 的首次接入，并用中文报告结果。目标是在我选定的 MCP 客户端里，从指定 Windows 目标机读回主机状态。按以下顺序执行可操作的步骤，默认只开放 Tier 1。从 https://github.com/ClimbHillTmr/windows-rig-mcp 获取源码。
 
-两台 Windows 电脑通过 Tailscale 接入 Codex 或 Claude Code 时，在目标机运行 Setup-Host.cmd，私下传递验收生成的 rig-connection.json，再在使用机运行 Setup-Client.cmd。交互登录和系统授权由使用者完成。读取两端结果并报告实际 URL、权限和客户端验收情况。其他传输、客户端或故障诊断按下列手动步骤处理。复用已有高权限实例前核对操作员授权。
+两台 Windows 电脑通过 Tailscale 或受信局域网接入 Codex、Claude Code、Cursor、Gemini CLI 或 VS Code 时：优先使用根目录一键部署入口——在目标机运行 Setup-Host.cmd（局域网加 -NoTailscale；无外网新机先在联网机运行 Setup-Host.cmd -Action Bundle 生成 wheelhouse\ 离线包，再在目标机运行 Setup-Host.cmd -Offline -NoTailscale -BindIp <私网IP>；若普通用户安装后远端被防火墙拦截，由管理员执行一次 Setup-Host.cmd -Action Firewall），将自动复制到剪贴板的 rig1: 连接码（或生成的 rig-connection.json）私下传到使用机，再在使用机运行 Setup-Client.cmd -ConnectCode "<rig1:...>" -Client <Codex|Claude|Cursor|Gemini|VSCode>。交互登录和系统授权由使用者完成。完成后在任一端可运行 Doctor.cmd 分层核验，读取两端结果并报告实际 URL、权限和客户端验收情况。其他传输、客户端或无计划任务的手工前台诊断按下列步骤处理。复用已有高权限实例前核对操作员授权。
 
 1. 确认两端。目标机运行网关，控制端运行 MCP 客户端，两者可以是同一台电脑。先从现有上下文确认目标机、已授权的操作通道、允许的安装目录、控制端和客户端名称。只询问缺少的信息。若你只能操作一端，把另一端当前需要执行的最小步骤交给我，拿到结果后继续。若通过 AweSun 上传，先关闭文件会话再开桌面会话。安装位置按机主批准；工业真机的 MCP 沙箱必须使用批准目录（TestSim 或“测试软件”），程序目录不必与沙箱相同。
 
