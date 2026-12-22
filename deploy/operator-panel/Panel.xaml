@@ -1,7 +1,7 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:sys="clr-namespace:System;assembly=mscorlib"
-        Title="Rig Gateway · 真机连接" Width="650" Height="505" MinWidth="530" MinHeight="470"
+        Title="Rig Gateway · 真机连接" Width="670" Height="515" MinWidth="540" MinHeight="470"
         WindowStartupLocation="CenterScreen" Background="#F3F6FA" FontFamily="Microsoft YaHei UI" FontSize="14">
   <Window.Resources>
     <Style TargetType="Button">
@@ -21,6 +21,8 @@
     <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
     <sys:String x:Key="Connected">已连接</sys:String><sys:String x:Key="ConnectTs">启动 Tailscale</sys:String>
     <sys:String x:Key="Copied">已复制控制端连接地址。</sys:String>
+    <sys:String x:Key="CodeCopied">已复制 rig1: 一键连接码，可在控制端双击 Setup-Client.cmd 直接粘贴。</sys:String>
+    <sys:String x:Key="CodeMissing">未找到 rig-connection.json，请先运行 Setup-Host.cmd -Action Export。</sys:String>
     <sys:String x:Key="LogonOn">启用登录启动</sys:String><sys:String x:Key="LogonOff">关闭登录启动</sys:String>
     <sys:String x:Key="On">已启用</sys:String><sys:String x:Key="Off">已关闭</sys:String>
     <sys:String x:Key="Listening">端口正在监听</sys:String><sys:String x:Key="Idle">端口未监听</sys:String>
@@ -47,6 +49,7 @@
         <StackPanel>
           <TextBlock Text="MCP 连接地址" Foreground="#B7D4DC"/>
           <DockPanel Margin="0,7,0,13">
+            <Button Name="CopyCodeBtn" DockPanel.Dock="Right" Content="复制连接码" Background="#D8F3E5"/>
             <Button Name="CopyBtn" DockPanel.Dock="Right" Content="复制地址"/>
             <TextBox Name="Url" VerticalAlignment="Center" IsReadOnly="True" BorderThickness="0"
                      Background="Transparent" Foreground="White" FontFamily="Consolas" FontSize="19"/>

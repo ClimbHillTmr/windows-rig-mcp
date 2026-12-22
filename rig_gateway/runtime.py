@@ -38,14 +38,93 @@ def manifest_path() -> Path:
     return Path(state_home) / "rig-gateway" / "runtime.json"
 
 
+def _win32_pid_probe(pid: int) -> tuple[bool, float | None]:
+    """Stdlib Win32 fallback when psutil is not installed yet."""
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    ERROR_ACCESS_DENIED = 5
+    STILL_ACTIVE = 259
+    EPOCH_AS_FILETIME = 116444736000000000
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return (ctypes.get_last_error() == ERROR_ACCESS_DENIED), None
+    try:
+        exit_code = wintypes.DWORD()
+        if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)) and exit_code.value != STILL_ACTIVE:
+            return False, None
+        creation = wintypes.FILETIME()
+        exit_ft = wintypes.FILETIME()
+        kernel_ft = wintypes.FILETIME()
+        user_ft = wintypes.FILETIME()
+        if kernel32.GetProcessTimes(
+            handle, ctypes.byref(creation), ctypes.byref(exit_ft),
+            ctypes.byref(kernel_ft), ctypes.byref(user_ft),
+        ):
+            ticks = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+            if ticks > EPOCH_AS_FILETIME:
+                return True, round((ticks - EPOCH_AS_FILETIME) / 10_000_000.0, 3)
+        return True, None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _probe_process(pid: int) -> tuple[bool | None, float | None]:
+    """Return (alive, create_time_epoch_seconds) using psutil or OS stdlib."""
+    if not pid or int(pid) <= 0:
+        return False, None
+    try:
+        import psutil
+
+        if not psutil.pid_exists(int(pid)):
+            return False, None
+        try:
+            ct = round(float(psutil.Process(int(pid)).create_time()), 3)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            ct = None
+        return True, ct
+    except ImportError:
+        pass
+    except Exception:  # noqa: BLE001
+        return None, None
+
+    if os.name == "nt":
+        try:
+            return _win32_pid_probe(int(pid))
+        except Exception:  # noqa: BLE001
+            return None, None
+    try:
+        os.kill(int(pid), 0)
+        return True, None
+    except ProcessLookupError:
+        return False, None
+    except PermissionError:
+        return True, None
+    except OSError:
+        return None, None
+
+
+def _process_create_time(pid: int | None = None) -> float | None:
+    """Process start timestamp (epoch seconds) to detect Windows PID recycling."""
+    _, ct = _probe_process(os.getpid() if pid is None else int(pid))
+    return ct
+
+
 def write(**fields: Any) -> Path:
     """Atomically replace the manifest with this process's record."""
     path = manifest_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    create_time = _process_create_time()
     payload: dict[str, Any] = {
         "schema": SCHEMA,
         "pid": os.getpid(),
         "written_at": _iso(time.time()),
+        **({"process_create_time": create_time} if create_time is not None else {}),
         **fields,
     }
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".runtime-", suffix=".tmp")
@@ -71,9 +150,10 @@ def read() -> dict[str, Any] | None:
 def status() -> dict[str, Any]:
     """Presence and liveness of the manifest, without assuming it is ours.
 
-    ``stale`` means the file names a process that no longer exists. A stale
-    record is exactly what a crashed or killed gateway leaves behind; callers
-    should not read it as "the server is running".
+    ``stale`` means the file names a process that no longer exists (or whose PID
+    was recycled by Windows for a newer process). A stale record is what a
+    crashed or killed gateway leaves behind; callers should not read it as
+    "the server is running".
     """
     path = manifest_path()
     payload = read()
@@ -81,17 +161,26 @@ def status() -> dict[str, Any]:
         return {"present": False, "path": str(path), "stale": None,
                 "note": "no readable manifest; the server may predate it or have been started outside main()"}
     pid = payload.get("pid")
-    try:
-        import psutil
-
-        alive = bool(pid) and psutil.pid_exists(int(pid))
-    except Exception:  # noqa: BLE001 - psutil absent is not a manifest failure
-        alive = None
+    recorded_ct = payload.get("process_create_time")
+    alive, actual_ct = _probe_process(int(pid)) if pid else (False, None)
+    if alive and isinstance(recorded_ct, (int, float)) and actual_ct is not None:
+        if abs(actual_ct - float(recorded_ct)) > 2.0:
+            alive = False
+    this_ct = _process_create_time() if pid == os.getpid() else None
+    same_process = (
+        pid == os.getpid()
+        and (
+            not isinstance(recorded_ct, (int, float))
+            or this_ct is None
+            or abs(this_ct - float(recorded_ct)) <= 2.0
+        )
+    )
     return {
         "present": True,
         "path": str(path),
         "pid": pid,
-        "matches_this_process": pid == os.getpid(),
+        "process_create_time": recorded_ct,
+        "matches_this_process": same_process,
         "stale": (not alive) if alive is not None else None,
         "written_at": payload.get("written_at"),
         "host": payload.get("host"),

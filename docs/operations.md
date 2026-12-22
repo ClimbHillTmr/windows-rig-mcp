@@ -6,8 +6,9 @@
 
 ## 真机操作面板
 
-把 [operator-panel 文件夹](../deploy/operator-panel)中的三个文件放在目标机同一目录，双击 `Open-Panel.cmd`。当前部署使用唯一的 `rig-gateway` 任务和部署目录中的 `deployment.json`。面板从任务读取地址、端口和 Tier，从清单读取版本，并兼容旧的 `rig-gateway-user` 登录任务。只有前台进程、没有计划任务的部署会显示网关控制不可用。
+在目标机根目录双击 `Open-Panel.cmd`（或把 [operator-panel 文件夹](../deploy/operator-panel)中的三个文件放在同一目录双击其中的 `Open-Panel.cmd`）。当前部署使用唯一的 `rig-gateway` 任务和部署目录中的 `deployment.json`。面板从任务读取地址、端口和 Tier，从清单读取版本，从 `rig-connection.json` 生成一键 `rig1:` 连接码，并兼容旧的 `rig-gateway-user` 登录任务。只有前台进程、没有计划任务的部署会显示网关控制不可用。
 
+- **复制地址 / 复制连接码**分别将 `http://<IP>:<Port>/mcp` 或 `rig1:` 连接码写入剪贴板，方便直接传给控制端 `Setup-Client.cmd`。
 - **启动连接**会启动已有网关任务。面板显示实际配置的 URL、任务状态和端口监听状态。启动后点“刷新状态”，再从控制端验收 MCP。
 - **启动 Tailscale** 会按需启动已安装的 Windows 服务并请求连接。需要登录时，在真机完成登录。同机回环、可达的受信局域网或其他 VPN 都可以不用 Tailscale。若网关只监听 Tailscale IP，当前 URL 就需要这条网络。
 - **启用 / 关闭启动**按当前任务类型切换登录或开机触发器。同一部署只保留一个 `rig-gateway` 任务；旧 `rig-gateway-logon` 仅作为兼容状态显示。修改触发器需要任务管理权限。打开面板只读取状态。

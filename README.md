@@ -4,9 +4,7 @@
 
 Windows Rig MCP 是一个自托管的 MCP 服务，让 Codex 和 Claude Code 通过私网连接 Windows 测试设备。默认只读，你可以让 AI 查看真机状态、列出进程、浏览目录和读取文件。需要截图或在指定沙箱内写入文件时，由操作员在目标机启用相应权限。
 
-网关运行在**目标机**，AI 客户端运行在**使用机**。两台电脑可通过 Tailscale 接入，各自双击一个部署入口。安装后的命令和 MCP 连接条目名均为 `rig-gateway`。[完整文档索引](docs/README.md)
-
-> **发布状态**：`main` 已包含统一的一键部署流程。当前最新 Release `v0.1.0` 尚未包含；在新的 `v0.2.0` 发布前，请从 `main` 检出源码，或等待新 Release。
+网关运行在**目标机**，AI 客户端运行在**使用机**。两台电脑可通过 Tailscale 或局域网/VPN 接入，各自双击根目录的一键部署入口。安装后的命令和 MCP 连接条目名均为 `rig-gateway`。[完整文档索引](docs/README.md)
 
 ## 通过 Tailscale 一键接入
 
@@ -14,29 +12,30 @@ Windows Rig MCP 是一个自托管的 MCP 服务，让 Codex 和 Claude Code 通
 
 | 顺序 | 在哪里操作 | 运行什么 | 完成标志 |
 |---|---|---|---|
-| 1 | 目标机 | [Setup-Host.cmd](Setup-Host.cmd) | 显示已验证的 URL、权限级别，生成 `rig-connection.json` 和一行 `rig1:` 连接码 |
-| 2 | 使用机 | [Setup-Client.cmd](Setup-Client.cmd) | 粘贴连接码或选择记录，选择 Codex、Claude Code 或仅打印配置，客户端确认连接 |
-| 3 | 任一端 | [Doctor.cmd](Doctor.cmd) | 任务、监听、`/healthz`、MCP 工具清单和日志逐层检查，给出一个结论 |
+| 1 | 目标机 | [Setup-Host.cmd](Setup-Host.cmd) | 自动验证 MCP 端点，生成 `rig-connection.json` 并输出兼自动复制 `rig1:` 连接码 |
+| 2 | 使用机 | [Setup-Client.cmd](Setup-Client.cmd) | 自动识别剪贴板 `rig1:` 连接码（也可粘贴或选文件），一键配置 Codex / Claude Code / Cursor / Gemini CLI / VS Code |
+| 3 | 目标机 | [Open-Panel.cmd](Open-Panel.cmd) | 打开真机连接面板，一键复制地址或 `rig1:` 连接码、管理 Tailscale 与自启动 |
+| 4 | 任一端 | [Doctor.cmd](Doctor.cmd) | 任务、监听、防火墙、`/healthz`、MCP 工具清单和日志逐层检查，给出一个结论 |
 
-**目标机。** 入口准备 Tailscale 和 Python，创建虚拟环境、安装网关、注册**唯一的** `rig-gateway` 登录任务并立即启动 **Tier 1，只读**。已有部署时，`Setup-Host.cmd` 执行带备份和失败回滚的升级，并自动迁移旧的 `rig-gateway-user` / `rig-gateway-logon` 任务。默认端口为 `8099`；端口被其他监听占用时会提示处理。需要指定端口、权限或启动方式时，从仓库根目录运行：
+**目标机。** 入口准备 Tailscale 和可用 Python 3.10+（自动绕过 Windows Store 空壳别名，遇到跨机复制或损坏的 `.venv` 会自动重建），安装网关、注册**唯一的**隐藏窗口后台登录任务 `rig-gateway` 并立即启动 **Tier 1，只读**。管理员运行时自动配置仅限私网与 Tailscale 入站的 Windows 防火墙规则；普通用户安装后如需放行防火墙，由管理员运行一次 `Setup-Host.cmd -Action Firewall`。无外网的新机器支持先在联网机执行 `Setup-Host.cmd -Action Bundle` 生成离线 `wheelhouse\` 包，再在目标机运行 `Setup-Host.cmd -Offline -NoTailscale -BindIp <私网IP>`。已有部署时，`Setup-Host.cmd` 执行带备份和失败回滚的升级，并自动迁移旧的 `rig-gateway-user` / `rig-gateway-logon` 任务。默认端口为 `8099`。需要指定端口、权限或启动方式时，从仓库根目录运行：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy/Setup-Windows.ps1 -Role Host -Port 8100 -Tier 2 -SandboxRoot '<批准目录>'
 ```
 
-Tier 2/3 新安装必须显式传入 `-SandboxRoot`；升级已有 Tier 2/3 部署时复用 `deployment.json` 中记录的沙箱。安装器不会默认把部署目录当沙箱；程序安装目录可以放在机主批准的应用目录，不需要与沙箱相同。Tier 3 还必须显式传入 `-AllowTier3`；这是命令执行和键盘输入的第二把钥匙。`-Mode Startup` 使用 SYSTEM 开机任务，需要管理员终端，且没有交互桌面。`-NoTailscale -BindIp <私网IPv4>` 可改用局域网或其他 VPN。工业真机 `DESKTOP-AE2K3NN` 的批准沙箱是 `C:\Users\admin\Desktop\TestSim`（或 `测试软件`）；这是该机的 site policy，不是通用默认。
+Tier 2/3 新安装必须显式传入 `-SandboxRoot`；升级已有 Tier 2/3 部署时复用 `deployment.json` 中记录的沙箱。安装器不会默认把部署目录当沙箱；程序安装目录可以放在机主批准的应用目录，不需要与沙箱相同。Tier 3 还必须显式传入 `-AllowTier3`；这是命令执行和键盘输入的第二把钥匙。`-Mode Startup` 使用 SYSTEM 开机任务，需要管理员终端，且没有交互桌面。`-NoTailscale`（可选 `-BindIp <私网IPv4>`）可改用局域网或其他 VPN。工业真机 `DESKTOP-AE2K3NN` 的批准沙箱是 `C:\Users\admin\Desktop\TestSim`（或 `测试软件`）；这是该机的 site policy，不是通用默认。
 
-**使用机。** 目标机生成的 `rig-connection.json` 可以私下传递，也可以直接复制窗口中的 `rig1:` 连接码。入口准备 Tailscale、Python 和所选客户端 CLI；配置前核对 Windows 主机名、完整工具清单和沙箱。Codex 会建立新连接核对工具；Claude Code 会检查实际 URL 和 `Connected` 状态；第三项只打印通用 MCP 配置，便于其他客户端手动接入。客户端账号登录按应用提示完成。连接局域网或其他 VPN 地址时同样加 `-NoTailscale`。客户端只拿到连接码时，用 `Doctor.cmd -Role Client -ConnectCode "<连接码>"` 诊断。记录和连接码含私网地址和部署信息，请通过可信渠道传递。
+**使用机。** 目标机生成的 `rig1:` 连接码会自动复制到目标机剪贴板，也可私下传递 `rig-connection.json`。在使用机双击 `Setup-Client.cmd`：自动识别剪贴板 `rig1:` 连接码或同目录 `rig-connection.json`（直接回车采用，也可粘贴连接码或输入 `B` 浏览文件）；目标为局域网或回环 IP 时自动跳过 Tailscale。配置前先核对 Windows 主机名、完整工具清单和沙箱，支持一键注册 **Codex**、**Claude Code**、**Cursor**、**Gemini CLI**、**VS Code** 或仅打印通用 MCP 配置。客户端只拿到连接码时，用 `Doctor.cmd -Role Client -ConnectCode "<连接码>"`（或复制连接码后直接运行 `Doctor.cmd`）诊断。记录和连接码含私网地址和部署信息，请通过可信渠道传递。
 
 ### 多设备与多账号
 
 - **自己的第二台电脑**：登录同一 tailnet，再运行使用机入口。
 - **团队成员**：管理员在 Tailscale **Users** 邀请对方自己的账号，允许访问目标机的网关端口。
-- **外部协作者**：通过 **Machines → Share** 共享指定目标机，核对双方的访问规则。每台获准的使用机可以复用同一份连接记录。[邀请与设备共享](https://tailscale.com/docs/reference/inviting-vs-sharing)
+- **外部协作者**：通过 **Machines -> Share** 共享指定目标机，核对双方的访问规则。每台获准的使用机可以复用同一份连接记录。[邀请与设备共享](https://tailscale.com/docs/reference/inviting-vs-sharing)
 
 ## 真机操作面板
 
-双击 [Open-Panel.cmd](deploy/operator-panel/Open-Panel.cmd)。顶部显示可复制的 MCP 地址、版本和监听状态，下方显示 Tailscale 和自启动状态。面板显示 `deployment.json` 中的版本；登录任务可切换**登录启动**，开机任务可切换**开机触发**，旧 `rig-gateway-user` 任务仍可识别。[面板与任务权限](docs/operations.md#真机操作面板)
+双击根目录的 [Open-Panel.cmd](Open-Panel.cmd)（或 [deploy/operator-panel/Open-Panel.cmd](deploy/operator-panel/Open-Panel.cmd)）。顶部显示可复制的 MCP 地址、**复制连接码**按钮、版本和监听状态，下方显示 Tailscale 和自启动状态。面板显示 `deployment.json` 中的版本；登录任务可切换**登录启动**，开机任务可切换**开机触发**，旧 `rig-gateway-user` 任务仍可识别。[面板与任务权限](docs/operations.md#真机操作面板)
 
 ![Windows host control panel](docs/operator-panel.png)
 

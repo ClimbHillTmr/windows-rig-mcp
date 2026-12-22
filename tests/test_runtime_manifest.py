@@ -66,6 +66,23 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(state["present"])
         self.assertIn("note", state)
 
+    def test_recycled_pid_with_mismatched_create_time_is_marked_stale(self):
+        if runtime._process_create_time() is None:
+            self.skipTest("psutil not installed in current interpreter")
+        (self.dir / "runtime.json").write_text(
+            json.dumps({
+                "schema": runtime.SCHEMA,
+                "pid": os.getpid(),
+                "process_create_time": 1.0,
+                "written_at": "whenever",
+            }),
+            encoding="utf-8",
+        )
+        state = runtime.status()
+        self.assertTrue(state["present"])
+        self.assertFalse(state["matches_this_process"])
+        self.assertTrue(state["stale"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -26,10 +26,38 @@ import sys
 import time
 from typing import Any
 
+_MCP_SDK_AVAILABLE = True
 try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:  # mcp 2.x
-    from mcp.server.mcpserver import MCPServer as FastMCP  # type: ignore
+    try:
+        from mcp.server.mcpserver import MCPServer as FastMCP  # type: ignore
+    except ImportError:
+        _MCP_SDK_AVAILABLE = False
+
+        class _ToolStub:
+            def __init__(self, fn: Any) -> None:
+                self.name = getattr(fn, "__name__", str(fn))
+                self.fn = fn
+
+        class FastMCP:  # type: ignore[no-redef]
+            """Offline fallback when the MCP SDK has not been installed yet."""
+
+            def __init__(self, name: str) -> None:
+                self.name = name
+                self._tools: list[_ToolStub] = []
+
+            def add_tool(self, fn: Any) -> None:
+                self._tools.append(_ToolStub(fn))
+
+            async def list_tools(self) -> list[_ToolStub]:
+                return list(self._tools)
+
+            def run(self, transport: str = "stdio", **kwargs: Any) -> None:
+                raise RuntimeError(
+                    "The Python 'mcp' SDK is not installed in this interpreter. "
+                    "Run Setup-Host.cmd or: python -m pip install 'rig-gateway[mcp]'"
+                )
 
 from . import __version__, runtime
 from .context import identity
@@ -326,16 +354,30 @@ def system_info() -> dict:
     import psutil
 
     boot = psutil.boot_time()
-    return {
+    disk_percent = None
+    if platform.system() == "Windows":
+        sys_drive = os.environ.get("SystemDrive", "C:").rstrip("\\/") + "\\"
+        try:
+            disk_percent = psutil.disk_usage(sys_drive).percent
+        except OSError:
+            disk_percent = None
+    sandbox = active_root()
+    info: dict[str, Any] = {
         "system": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "hostname": platform.node(),
         "cpu_percent": psutil.cpu_percent(interval=0.5),
         "cpu_cores": psutil.cpu_count(),
         "memory_percent": psutil.virtual_memory().percent,
-        "disk_percent": psutil.disk_usage("C:\\").percent if platform.system() == "Windows" else None,
+        "disk_percent": disk_percent,
         "uptime_seconds": int(time.time() - boot),
-        "sandbox_root": active_root() or "(unset)",
+        "sandbox_root": sandbox or "(unset)",
     }
+    if sandbox and os.path.isdir(sandbox):
+        try:
+            info["sandbox_disk_free_gb"] = round(psutil.disk_usage(sandbox).free / (1024 ** 3), 2)
+        except OSError:
+            pass
+    return info
 
 
 def list_processes(limit: int = 25, sort_by: str = "memory") -> dict:

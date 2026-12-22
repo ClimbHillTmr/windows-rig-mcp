@@ -6,8 +6,9 @@
 .DESCRIPTION
     At boot the network (including a mesh VPN adapter) is usually not up yet, so
     a server started immediately would fall back to a loopback bind or fail.
-    This waits for the configured address, then starts the deploy script under
-    a child process whose output goes to a file rather than an undrained pipe.
+    This waits for the configured address, rotates older startup logs, then
+    starts the deploy script under a hidden child process whose output goes to a
+    file rather than an undrained pipe.
 
     This is the only task runner used by the current installer. It carries the
     sandbox root and the Tier 3 second key into the server environment, so a
@@ -18,10 +19,6 @@ param(
     [Parameter(Mandatory = $true)][System.Net.IPAddress]$BindIp,
     [ValidateRange(1024, 65535)][int]$Port = 8099,
     [ValidateSet(1, 2, 3)][int]$Tier = 1,
-    # Recorded in the runtime manifest and reported by host_status: the server
-    # cannot see which scheduled-task trigger fired, and "running as a boot
-    # service" versus "running in someone's desktop" is the difference the
-    # printer tools care about.
     [ValidateSet('Startup', 'Logon', 'Manual')][string]$AutostartMode = 'Manual',
     [string]$TaskName = '',
     [string]$SandboxRoot = '',
@@ -57,6 +54,12 @@ try {
 
     $logs = Join-Path $Root 'startup-logs'
     New-Item -ItemType Directory -Path $logs -Force | Out-Null
+    $oldLogs = @(Get-ChildItem -LiteralPath $logs -Filter '*.log' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -Skip 40)
+    foreach ($old in $oldLogs) {
+        Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+    }
+
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $outLog = Join-Path $logs "$stamp.stdout.log"
     $errLog = Join-Path $logs "$stamp.stderr.log"
@@ -65,11 +68,14 @@ try {
 
     # A boot-time trigger can precede the VPN adapter. Do not fall back to
     # loopback: a gateway nobody can reach is worse than a visible failure.
-    $ready = $false
-    for ($attempt = 1; $attempt -le 60; $attempt++) {
-        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-        if ($addresses.IPAddress -contains $BindIp.ToString()) { $ready = $true; break }
-        Start-Sleep -Seconds 5
+    $targetIp = $BindIp.ToString()
+    $ready = ($targetIp -like '127.*')
+    if (-not $ready) {
+        for ($attempt = 1; $attempt -le 60; $attempt++) {
+            $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+            if ($addresses.IPAddress -contains $targetIp) { $ready = $true; break }
+            Start-Sleep -Seconds 5
+        }
     }
     if (-not $ready) {
         "bind address $BindIp did not appear within 5 minutes" | Add-Content -LiteralPath $errLog -Encoding UTF8
@@ -82,7 +88,8 @@ try {
     if ($Tier -eq 3) { $arguments += ' -EnableTier3' }
 
     $child = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $arguments `
-        -WorkingDirectory $Root -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
+        -WorkingDirectory $Root -WindowStyle Hidden `
+        -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
     $child.WaitForExit()
     $child.Refresh()
     exit $child.ExitCode

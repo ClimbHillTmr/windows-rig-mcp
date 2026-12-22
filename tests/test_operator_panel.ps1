@@ -2,10 +2,12 @@ $ErrorActionPreference='Stop'
 $tempRoot = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
 try {
     $runner = New-Item -ItemType File -Path (Join-Path $tempRoot 'Run-Task.ps1')
+    '{"host":"100.64.0.42","hostname":"RIG-HOST","port":8112,"sandbox":"unset","tier":1}' |
+        Set-Content -LiteralPath (Join-Path $tempRoot 'rig-connection.json') -Encoding UTF8
     $bootTrigger = [pscustomobject]@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskBootTrigger'}}
     $action = @{Execute=(Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
-        Arguments=('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BindIp "127.0.0.1" -Port 8112 -Tier 1' -f $runner.FullName,$tempRoot)}
-    $taskFixture = [pscustomobject]@{TaskName='rig-gateway'; Description='rig-gateway scheduled task';State='Ready';Actions=@($action);Triggers=@($bootTrigger)}
+        Arguments=('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BindIp "127.0.0.1" -Port 8112 -Tier 1' -f $runner.FullName,$tempRoot)}
+    $taskFixture = [pscustomobject]@{TaskName='rig-gateway'; Description='rig-gateway managed deployment';State='Ready';Actions=@($action);Triggers=@($bootTrigger)}
     $script:started = 0
     $script:saved = 0
     $script:ports = @()
@@ -22,6 +24,7 @@ try {
         $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     }
     if ($ui.Url.Text -ne 'http://127.0.0.1:8112/mcp' -or -not $ui.StartBtn.IsEnabled) { throw 'endpoint or start state' }
+    if (-not $ui.CopyCodeBtn.IsEnabled -or -not ($script:CurrentCode -like 'rig1:*')) { throw 'connection code button not enabled' }
     Click $ui.StartBtn
     if ($script:started -ne 1) { throw 'start was not dispatched' }
     Click $ui.BootBtn
@@ -33,7 +36,7 @@ try {
     if ($ui.StartBtn.IsEnabled) { throw 'duplicate start enabled' }
     $action.Arguments='-File "unrelated.ps1"'
     Update-Panel
-    if ($ui.BootBtn.IsEnabled -or $ui.StartBtn.IsEnabled) { throw 'unexpected action accepted' }
+    if ($ui.BootBtn.IsEnabled -or $ui.StartBtn.IsEnabled -or $ui.CopyCodeBtn.IsEnabled) { throw 'unexpected action accepted' }
     $taskFixture.TaskName = 'rig-gateway-user'
     $taskFixture.Description = 'rig-gateway one-click Tier 1'
     $taskFixture | Add-Member Principal @{RunLevel='Limited'}
@@ -46,6 +49,6 @@ try {
     if ($script:saved -ne 3 -or $bootTrigger.Enabled) { throw 'user logon toggle failed' }
     'Panel controls passed.'
 } finally {
-    if ($runner) { Remove-Item -LiteralPath $runner.FullName }
-    Remove-Item -LiteralPath $tempRoot
+    if ($runner -and (Test-Path -LiteralPath $runner.FullName)) { Remove-Item -LiteralPath $runner.FullName }
+    if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force }
 }

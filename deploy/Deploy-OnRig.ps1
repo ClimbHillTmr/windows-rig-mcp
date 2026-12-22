@@ -41,6 +41,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$commonScript = Join-Path $PSScriptRoot 'DeploymentCommon.ps1'
+if (Test-Path -LiteralPath $commonScript -PathType Leaf) {
+    . $commonScript
+}
+
 # The package manifest is generated when the release ZIP is built, so it always
 # describes the bytes in that package. A source checkout has no manifest; in
 # that case the release ZIP checksum (SHA256SUMS.txt) is the integrity boundary
@@ -103,64 +108,70 @@ if ($VerifyOnly) {
 # --- locate an interpreter ---------------------------------------------------
 Write-Host ''
 Write-Host '=== interpreter ==='
-$candidates = @()
-if (Test-Path -LiteralPath (Join-Path $Root '.venv\Scripts\python.exe') -PathType Leaf) {
-    $candidates += (Join-Path $Root '.venv\Scripts\python.exe')
-}
-# An existing venv next door is reusable; copying one is not (absolute paths).
-$sibling = Join-Path (Split-Path $Root -Parent) 'rig_gateway_20261014\.venv\Scripts\python.exe'
-if (Test-Path -LiteralPath $sibling -PathType Leaf) { $candidates += $sibling }
-$candidates += 'python'
-
 $py = $null
-foreach ($c in $candidates) {
-    try {
-        & $c -c "import sys; assert sys.version_info >= (3,10)" 2>$null
-        if ($LASTEXITCODE -eq 0) { $py = $c; break }
-    } catch { }
+if (Get-Command Get-RigPython -ErrorAction SilentlyContinue) {
+    $py = Get-RigPython -Root $Root
 }
-if (-not $py) { throw "No Python >= 3.10 found. Tried: $($candidates -join ', ')" }
+if (-not $py) {
+    $candidates = @()
+    if (Test-Path -LiteralPath (Join-Path $Root '.venv\Scripts\python.exe') -PathType Leaf) {
+        $candidates += (Join-Path $Root '.venv\Scripts\python.exe')
+    }
+    $sibling = Join-Path (Split-Path $Root -Parent) 'rig_gateway_20261014\.venv\Scripts\python.exe'
+    if (Test-Path -LiteralPath $sibling -PathType Leaf) { $candidates += $sibling }
+    $candidates += 'python'
+
+    foreach ($c in $candidates) {
+        try {
+            if ($c -match '(?i)\\Microsoft\\WindowsApps\\') { continue }
+            & $c -c "import sys; assert sys.version_info >= (3,10)" 2>$null
+            if ($LASTEXITCODE -eq 0) { $py = $c; break }
+        } catch { }
+    }
+}
+if (-not $py) { throw 'No runnable Python >= 3.10 found.' }
 Write-Host "  using: $py"
 & $py -c "import sys; print('  version:', sys.version.split()[0])"
 
 # --- dependencies ------------------------------------------------------------
-# psutil is a hard dependency of the read-only tier; without it system_info and
-# list_processes fail at call time with ModuleNotFoundError.
+$wheelhouse = Join-Path $Root 'wheelhouse'
+$hasWheels = (Test-Path -LiteralPath $wheelhouse -PathType Container) -and
+    (@(Get-ChildItem -LiteralPath $wheelhouse -Filter '*.whl' -File -ErrorAction SilentlyContinue).Count -gt 0)
+
+function Install-RigDependency([string]$PkgName) {
+    Write-Host "  installing $PkgName..."
+    if ($hasWheels) {
+        & $py -m pip install --quiet --disable-pip-version-check --no-index --find-links $wheelhouse $PkgName
+        if ($LASTEXITCODE -eq 0) { return }
+    }
+    & $py -m pip install --quiet --disable-pip-version-check $PkgName
+    if ($LASTEXITCODE -ne 0) { throw "Could not install $PkgName." }
+}
+
 $env:PYTHONPATH = "$Root;$env:PYTHONPATH"
 & $py -c "import psutil" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Host '  installing psutil...'
-    & $py -m pip install --quiet --disable-pip-version-check psutil
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install psutil.' }
+    Install-RigDependency 'psutil'
 }
 & $py -c "import psutil; print('  psutil:', psutil.__version__)"
 
 & $py -c "import mcp; print('  mcp: present')" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Host '  installing mcp...'
-    & $py -m pip install --quiet --disable-pip-version-check mcp
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install mcp.' }
+    Install-RigDependency 'mcp'
 }
 
 # --- pre-flight: the bind decision, before anything is served ---------------
 Write-Host ''
 Write-Host '=== pre-flight ==='
 
-# Which machine is this, and what addresses does it have? Recorded because a
-# deploy to "the rig" is only meaningful if we can name the host we reached --
-# an assertion on a hostname we never read back proves nothing.
 Write-Host ("  hostname: {0}" -f $env:COMPUTERNAME)
 Write-Host ("  running as: {0} (session {1})" -f `
     [System.Security.Principal.WindowsIdentity]::GetCurrent().Name, (Get-Process -Id $PID).SessionId)
-$v4 = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+$v4 = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
       Where-Object { $_.IPAddress -notlike '127.*' } |
-      Select-Object -ExpandProperty IPAddress
+      Select-Object -ExpandProperty IPAddress)
 Write-Host ("  ipv4: {0}" -f ($v4 -join ', '))
 
-# Pick the bind address: an explicit -BindIp wins. Otherwise prefer the tailnet
-# address (100.64.0.0/10), because that is how this server is meant to be
-# reached; fall back to loopback so an accidental run is never exposed on the
-# LAN, and never silently on every interface.
 $tailnet = $v4 | Where-Object { $_ -match '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.' } | Select-Object -First 1
 if (-not $PSBoundParameters.ContainsKey('BindIp')) {
     if ($tailnet) {
@@ -183,12 +194,8 @@ print('  bind decision: run(%s)' % how)
 sys.exit(0 if how == 'kwargs' else 2)
 "@
 & $py -c $probe
-# Single-line throw on purpose: multi-line string concatenation inside throw()
-# is what broke an earlier version of this tooling at parse time.
 if ($LASTEXITCODE -ne 0) { throw 'This rig_gateway cannot bind host/port via run(): it would fall back to Settings and exit without listening. The uploaded server.py is not the fixed one.' }
 
-# The client's URL is derived from what this run actually binds. Printing it
-# here is how a hand-edited client config stops drifting from the server's port.
 $mcpUrl = "http://${BindIp}:${Port}/mcp"
 $clientConfig = @{ mcpServers = @{ 'rig-gateway' = @{ type = 'http'; url = $mcpUrl } } } |
     ConvertTo-Json -Compress -Depth 4
@@ -214,9 +221,6 @@ $sandbox = $env:RIG_SANDBOX_ROOT
 Write-Host "  sandbox root: $sandbox"
 
 # --- start ------------------------------------------------------------------
-# stdout/stderr are NOT redirected to a pipe and QuickEdit is cleared: either
-# one lets the server block forever on a write while still accepting TCP, which
-# presents exactly like a dead network. The child inherits this console.
 try {
     if (-not ('Win32Guard.ConsoleMode' -as [type])) {
         Add-Type -Namespace 'Win32Guard' -Name 'ConsoleMode' -MemberDefinition @'
@@ -241,10 +245,6 @@ public static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
 Write-Host ''
 Write-Host "=== starting rig-gateway on http://${BindIp}:${Port}/mcp ==="
 
-# Tier selection is an explicit operator choice, not a default. Tier 2 adds
-# confined write tools; tier 3 adds command execution and keystroke injection
-# and requires RIG_ALLOW_TIER3=1 in the server environment. This wrapper sets
-# that second key when the operator explicitly selects -EnableTier3.
 $launchArgs = @('-m', 'rig_gateway.server', '--transport', 'streamable-http',
                 '--host', $BindIp, '--port', "$Port")
 if ($EnableTier3) {
@@ -257,8 +257,6 @@ if ($EnableTier3) {
 } else {
     Write-Host 'tiers: 1 (read-only). Stop with Ctrl+C.'
 }
-# NOTE: no built-in auth and no IP allowlist -- documented design. Binding to a
-# tailnet address means every device on that tailnet can reach it.
 $env:PYTHONPATH = "$Root;$env:PYTHONPATH"
 & $py @launchArgs
 exit $LASTEXITCODE

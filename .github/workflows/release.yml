@@ -2,7 +2,9 @@ name: Windows release
 
 on:
   push:
+    branches: ['main']
     tags: ['v[0-9]*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -30,7 +32,7 @@ jobs:
 
   publish:
     needs: verify
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -55,8 +57,12 @@ jobs:
           import subprocess, sys, zipfile
           archive = sys.argv[1]
           files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          exclude_prefixes = (".github/", ".agents/", "tests/", "deploy/legacy/")
+          exclude_exact = {".gitignore", ".gitattributes"}
           with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
               for name in files:
+                  if name in exclude_exact or name.startswith(exclude_prefixes):
+                      continue
                   package.write(name, "rig-gateway/" + name)
               package.write("manifest.sha256", "rig-gateway/manifest.sha256")
           PY

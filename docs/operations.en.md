@@ -6,11 +6,12 @@ The **host** runs the Windows gateway. The **client computer** runs the MCP clie
 
 ## Windows operator panel
 
-On the host, keep the three files in [operator-panel](../deploy/operator-panel) together and double-click `Open-Panel.cmd`. The current deployment uses the single `rig-gateway` task and `deployment.json` in the deployment directory. The panel reads address, port and tier from the task, reads the version from the manifest, and still understands the legacy `rig-gateway-user` login task. A foreground-only installation with no scheduled task has no gateway controls.
+On the host, double-click `Open-Panel.cmd` at the deployment root (or keep the three files in [operator-panel](../deploy/operator-panel) together and double-click its `Open-Panel.cmd`). The current deployment uses the single `rig-gateway` task and `deployment.json` in the deployment directory. The panel reads address, port and tier from the task, reads the version from the manifest, derives the one-line `rig1:` connection code from `rig-connection.json`, and still understands the legacy `rig-gateway-user` login task. A foreground-only installation with no scheduled task has no gateway controls.
 
-- **启动连接** starts the registered gateway task. The panel shows the saved URL, task state and listener. After starting, refresh the status and verify MCP from the client.
-- **启动 Tailscale** starts the installed Windows service if needed and requests a connection. Complete any sign-in on the host. Tailscale is optional for loopback or a reachable trusted LAN/VPN address. A gateway bound only to its Tailscale IP needs that network for its current URL.
-- **Enable / disable startup** toggles the current task’s login or boot trigger. One `rig-gateway` task owns the deployment; a legacy `rig-gateway-logon` is shown for compatibility only. Changing a trigger requires task-management permission. Opening the panel only reads status.
+- **Copy URL / Copy `rig1:` Code** copies either `http://<IP>:<Port>/mcp` or the `rig1:` connection code to the clipboard for `Setup-Client.cmd`.
+- **Start connection** starts the registered gateway task. The panel shows the saved URL, task state and listener. After starting, refresh the status and verify MCP from the client.
+- **Start Tailscale** starts the installed Windows service if needed and requests a connection. Complete any sign-in on the host. Tailscale is optional for loopback or a reachable trusted LAN/VPN address. A gateway bound only to its Tailscale IP needs that network for its current URL.
+- **Enable / disable startup** toggles the current task's login or boot trigger. One `rig-gateway` task owns the deployment; a legacy `rig-gateway-logon` is shown for compatibility only. Changing a trigger requires task-management permission. Opening the panel only reads status.
 
 ## Remote access
 

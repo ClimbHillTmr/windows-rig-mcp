@@ -15,10 +15,14 @@ PATTERNS = (
     "rig_gateway/*.py",
     "pyproject.toml",
     "README.md",
+    "README.en.md",
+    "LICENSE",
+    "*.cmd",
     "deploy/*.ps1",
     "deploy/*.cmd",
     "deploy/*.py",
     "deploy/operator-panel/*",
+    "skills/rig-remote-ops/SKILL.md",
     "skills/rig-remote-ops/scripts/*.py",
 )
 

@@ -4,13 +4,14 @@
     One diagnostic entry point for a rig-gateway host or client.
 
 .DESCRIPTION
-    Reports the facts in the order they can fail: task, listener, HTTP health,
-    MCP handshake and inventory, then the newest log tail. It exits non-zero on
-    the first layer that is not proven, so a green run means the endpoint was
-    actually used -- not merely that a socket accepted a connection.
+    Reports the facts in the order they can fail: task, listener, firewall,
+    HTTP health, MCP handshake and inventory, then the newest log tail. It exits
+    non-zero on the first layer that is not proven, so a green run means the
+    endpoint was actually used -- not merely that a socket accepted a connection.
 
     Host mode discovers the deployment from deployment.json or the scheduled
-    task. Client mode accepts a rig-connection.json path or a rig1: code.
+    task. Client mode accepts a rig-connection.json path, a rig1: code, or a
+    rig1: code currently on the clipboard.
 #>
 [CmdletBinding()]
 param(
@@ -24,13 +25,22 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'DeploymentCommon.ps1')
 
 # Double-clicking Doctor.cmd on a client should diagnose the client when there
-# is no host deployment here but a record sits next to the launcher.
+# is no host deployment here, using a sibling record or a clipboard rig1: code.
 if ($Role -eq 'Host' -and -not $Record -and -not $ConnectCode -and -not (Find-RigDeployment -Root $Root)) {
     $candidate = Join-Path (Split-Path -Parent $PSScriptRoot) 'rig-connection.json'
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         $Role = 'Client'
         $Record = $candidate
+    } else {
+        $clip = Get-RigClipboardConnectionCode
+        if ($clip) {
+            $Role = 'Client'
+            $ConnectCode = $clip
+        }
     }
+}
+if ($ConnectCode -and -not $PSBoundParameters.ContainsKey('Role')) {
+    $Role = 'Client'
 }
 
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -39,6 +49,7 @@ $verifierRelative = 'skills\rig-remote-ops\scripts\verify_endpoint.py'
 $failures = 0
 
 function Pass([string]$Step, [string]$Detail) { Write-Host "[ ok ] ${Step}: $Detail" }
+function Warn([string]$Step, [string]$Detail) { Write-Host "[warn] ${Step}: $Detail" }
 function Fail([string]$Step, [string]$Detail) {
     Write-Host "[FAIL] ${Step}: $Detail"
     $script:failures++
@@ -115,6 +126,13 @@ function Test-HostDoctor {
         Fail 'listener' "$($deployment.BindIp):$($deployment.Port) is not listening"
     }
 
+    $fw = Test-RigFirewallStatus $deployment.BindIp $deployment.Port
+    if ($fw.Covered) {
+        Pass 'firewall' $fw.Detail
+    } else {
+        Warn 'firewall' "$($fw.Detail); run Setup-Host.cmd -Action Firewall as Administrator if remote clients time out"
+    }
+
     $healthUrl = 'http://{0}:{1}/healthz' -f $deployment.BindIp, $deployment.Port
     $health = Get-RigHttpJson $healthUrl
     if ($health) {
@@ -132,7 +150,7 @@ function Test-HostDoctor {
             Write-Host "       printer: $(Get-RigField $desktop 'default_printer' 'none')"
         }
     } else {
-        Write-Host "[warn] healthz: no JSON from $healthUrl (MCP verification below is authoritative)"
+        Warn 'healthz' "no JSON from $healthUrl (MCP verification below is authoritative)"
     }
 
     $python = Get-RigPython $deployment.Root
@@ -149,21 +167,39 @@ function Test-HostDoctor {
             Fail 'mcp' 'MCP verification failed; see the output above'
         }
     } else {
-        Fail 'mcp' 'Python or verify_endpoint.py is missing from the deployment'
+        Fail 'mcp' 'runnable Python 3.10+ or verify_endpoint.py is missing from the deployment'
     }
 
     Show-NewestLogs $deployment.Root
 }
 
-function Test-ClientDoctor {
-    $recordArg = if ($ConnectCode) { $ConnectCode } elseif ($Record) { $Record } else { $null }
-    if (-not $recordArg) {
-        Fail 'record' 'pass -Record <path> or -ConnectCode <rig1:...>'
+function Test-JsonClientEntry([string]$StepName, [string]$FilePath, [string]$RootKey, [string]$UrlField, [string]$ExpectedUrl) {
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return }
+    $cfg = Read-RigJson $FilePath
+    if (-not $cfg) {
+        Fail $StepName "cannot parse $FilePath"
         return
     }
-    $python = Get-RigPython ''
+    $servers = Get-RigField $cfg $RootKey
+    $entry = Get-RigField $servers 'rig-gateway'
+    if (-not $entry) { return }
+    $actualUrl = [string](Get-RigField $entry $UrlField '')
+    if ($actualUrl -eq $ExpectedUrl) {
+        Pass $StepName "rig-gateway points at $actualUrl"
+    } else {
+        Fail $StepName "rig-gateway points at '$actualUrl' in $FilePath, expected '$ExpectedUrl'"
+    }
+}
+
+function Test-ClientDoctor {
+    $recordArg = if ($ConnectCode) { $ConnectCode } elseif ($Record) { $Record } else { Get-RigClipboardConnectionCode }
+    if (-not $recordArg) {
+        Fail 'record' 'pass -Record <path>, -ConnectCode <rig1:...>, or copy a rig1: code to clipboard'
+        return
+    }
+    $python = Get-RigPython -IgnoreVenv
     if (-not $python) {
-        Fail 'python' 'Python 3.10+ is required for client-side verification'
+        Fail 'python' 'runnable Python 3.10+ is required for client-side verification'
         return
     }
     $helper = Join-Path $sourceRoot $helperRelative
@@ -226,6 +262,13 @@ function Test-ClientDoctor {
             } catch {
                 Fail 'claude-entry' "cannot read the rig-gateway Claude Code entry: $($_.Exception.Message)"
             }
+        }
+        if ($env:USERPROFILE) {
+            Test-JsonClientEntry 'cursor-entry' (Join-Path $env:USERPROFILE '.cursor\mcp.json') 'mcpServers' 'url' $expectedUrl
+            Test-JsonClientEntry 'gemini-entry' (Join-Path $env:USERPROFILE '.gemini\settings.json') 'mcpServers' 'httpUrl' $expectedUrl
+        }
+        if ($env:APPDATA) {
+            Test-JsonClientEntry 'vscode-entry' (Join-Path $env:APPDATA 'Code\User\mcp.json') 'servers' 'url' $expectedUrl
         }
     }
 }

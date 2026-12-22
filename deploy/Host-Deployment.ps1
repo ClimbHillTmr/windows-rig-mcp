@@ -10,17 +10,21 @@
       * one scheduled task (rig-gateway), one deployment.json;
       * install and upgrade are the same verified operation, with a backup and
         an automatic rollback if the new process does not answer;
+      * broken or cross-machine virtual environments (.venv) are detected and
+        rebuilt automatically;
+      * offline wheelhouse/ directories are detected automatically for
+        air-gapped or restricted Windows rigs;
       * legacy rig-gateway-user / rig-gateway-logon tasks are migrated instead
         of racing the new task for the port;
-      * the task runs through Run-Task.ps1, so it has log files and a sandbox
-        environment even when started at logon.
+      * the task runs hidden through Run-Task.ps1, so logon never opens a
+        fragile console window while keeping interactive desktop visibility.
 
     It changes nothing without an explicit Action. Status and Export are
-    read-only; Uninstall removes only tasks this project created.
+    read-only; Uninstall removes only tasks and firewall rules this project created.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Install', 'Upgrade', 'Status', 'Uninstall', 'Export')][string]$Action = 'Install',
+    [ValidateSet('Install', 'Upgrade', 'Status', 'Uninstall', 'Export', 'Firewall')][string]$Action = 'Install',
     [string]$Root,
     [string]$SourceRoot,
     [string]$Python,
@@ -30,6 +34,7 @@ param(
     [string]$SandboxRoot,
     [ValidateSet('', 'Logon', 'Startup')][string]$Mode = '',
     [switch]$AllowTier3,
+    [switch]$Offline,
     [switch]$Force,
     [switch]$RemoveFiles,
     [string]$Record
@@ -39,8 +44,30 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'DeploymentCommon.ps1')
 
 $helperRelative = 'skills\rig-remote-ops\scripts\setup_connection.py'
-$fileItems = @('rig_gateway', 'skills', 'deploy', 'pyproject.toml', 'README.md', 'manifest.sha256')
-$skipNames = @('Deploy-Local-*', 'Recover-RigGateway.*', 'oneclick.settings.*', '__pycache__')
+$fileItems = @(
+    'rig_gateway',
+    'skills',
+    'deploy',
+    'docs',
+    'wheelhouse',
+    'pyproject.toml',
+    'README.md',
+    'README.en.md',
+    'LICENSE',
+    'Setup-Host.cmd',
+    'Setup-Client.cmd',
+    'Doctor.cmd',
+    'Open-Panel.cmd',
+    'manifest.sha256'
+)
+$skipPatterns = @('Deploy-Local-*', 'Recover-RigGateway.*', 'oneclick.settings.*', '__pycache__')
+
+function Test-RigSkippedName([string]$Name) {
+    foreach ($pattern in $skipPatterns) {
+        if ($Name -like $pattern) { return $true }
+    }
+    return $false
+}
 
 function Resolve-RigRoot([string]$Path, [switch]$Create) {
     if (-not $Path) { return $null }
@@ -54,7 +81,7 @@ function Copy-RigTree([string]$Source, [string]$Destination) {
     if (-not (Test-Path -LiteralPath $Destination)) { New-Item -ItemType Directory -Path $Destination -Force | Out-Null }
     $base = (Resolve-Path -LiteralPath $Source).Path
     Get-ChildItem -LiteralPath $base -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $skipNames -notcontains $_.Name -and $_.FullName -notmatch '\\__pycache__\\' } |
+        Where-Object { -not (Test-RigSkippedName $_.Name) -and $_.FullName -notmatch '\\__pycache__\\' } |
         ForEach-Object {
             $relative = $_.FullName.Substring($base.Length).TrimStart('\')
             $target = Join-Path $Destination $relative
@@ -67,6 +94,7 @@ function Copy-RigTree([string]$Source, [string]$Destination) {
 function Backup-RigFiles([string]$TargetRoot, [string]$BackupRoot) {
     $filesRoot = Join-Path $BackupRoot 'files'
     foreach ($item in $fileItems) {
+        if ($item -eq 'wheelhouse') { continue }
         $source = Join-Path $TargetRoot $item
         if (-not (Test-Path -LiteralPath $source)) { continue }
         $destination = Join-Path $filesRoot $item
@@ -84,6 +112,7 @@ function Restore-RigFiles([string]$TargetRoot, [string]$BackupRoot) {
     $filesRoot = Join-Path $BackupRoot 'files'
     if (-not (Test-Path -LiteralPath $filesRoot)) { return }
     foreach ($item in $fileItems) {
+        if ($item -eq 'wheelhouse') { continue }
         $source = Join-Path $filesRoot $item
         $destination = Join-Path $TargetRoot $item
         if (-not (Test-Path -LiteralPath $source)) {
@@ -199,8 +228,56 @@ function Stop-RigDeploymentProcess([int]$PortNumber, [string]$Bind) {
         $processId = [int]$manifestPid
         if ($listenerPids -notcontains $processId) { continue }
         Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
-        Write-Host "Stopped gateway process from runtime manifest: $processId"
+        Write-Host "Stopped gateway process from runtime manifest: $processId (port $PortNumber)"
     }
+}
+
+function Find-RigWheelhouse([string]$TargetRoot, [string]$SourcePath) {
+    foreach ($base in @($TargetRoot, $SourcePath)) {
+        if (-not $base) { continue }
+        $candidate = Join-Path $base 'wheelhouse'
+        if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
+        $wheels = @(Get-ChildItem -LiteralPath $candidate -Filter '*.whl' -File -ErrorAction SilentlyContinue)
+        if ($wheels.Count -gt 0) { return $candidate }
+    }
+    return $null
+}
+
+function Install-RigVirtualEnv([string]$BasePython, [string]$TargetRoot, [string]$SourcePath, [string]$Extras, [bool]$ForceOffline) {
+    $venvDir = Join-Path $TargetRoot '.venv'
+    $venvPython = Join-Path $venvDir 'Scripts\python.exe'
+    $healthyVenv = Test-RigPythonCandidate -Exe $venvPython -RequirePip
+    if (-not $healthyVenv) {
+        if (Test-Path -LiteralPath $venvDir) {
+            Write-Host "Rebuilding stale or cross-machine virtual environment at $venvDir ..."
+            Remove-Item -LiteralPath $venvDir -Recurse -Force
+        }
+        & $BasePython -m venv $venvDir
+        if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed.' }
+        $healthyVenv = Test-RigPythonCandidate -Exe $venvPython -RequirePip
+        if (-not $healthyVenv) { throw "Created virtual environment at $venvDir is not runnable." }
+    }
+
+    $wheelhouse = Find-RigWheelhouse -TargetRoot $TargetRoot -SourcePath $SourcePath
+    $spec = "$TargetRoot[$Extras]"
+    if ($wheelhouse) {
+        Write-Host "Installing deployment from offline wheelhouse ($wheelhouse) into $venvPython ..."
+        & $venvPython -m pip install --upgrade --disable-pip-version-check --no-index --find-links $wheelhouse --no-build-isolation $spec
+        if ($LASTEXITCODE -eq 0) { return $venvPython }
+        if ($ForceOffline) {
+            throw "Offline wheelhouse install failed from $wheelhouse. Rebuild the bundle with 'Setup-Host.cmd -Action Bundle' for this Python version."
+        }
+        Write-Warning 'Wheelhouse did not satisfy all packages; falling back to online PyPI install.'
+    } elseif ($ForceOffline) {
+        throw "No wheelhouse/*.whl found for -Offline install. Run 'Setup-Host.cmd -Action Bundle' on an online PC first."
+    }
+
+    Write-Host "Installing deployment into $venvPython ..."
+    & $venvPython -m pip install --upgrade --disable-pip-version-check --retries 3 --timeout 30 $spec
+    if ($LASTEXITCODE -ne 0) {
+        throw "Gateway package installation failed. Check internet/proxy access, or build an offline bundle with 'Setup-Host.cmd -Action Bundle'."
+    }
+    return $venvPython
 }
 
 function Wait-RigListener([string]$Bind, [int]$Port, [int]$Seconds) {
@@ -224,7 +301,7 @@ function Invoke-RigExport([string]$PythonExe, [string]$TargetRoot, [string]$Reco
     if ($recordDir -and -not (Test-Path -LiteralPath $recordDir)) {
         New-Item -ItemType Directory -Path $recordDir -Force | Out-Null
     }
-    for ($attempt = 1; $attempt -le 6; $attempt++) {
+    for ($attempt = 1; $attempt -le 8; $attempt++) {
         & $PythonExe $helper $RecordPath export $Bind $PortNumber $TierNumber $env:COMPUTERNAME
         if ($LASTEXITCODE -eq 0) { return $true }
         Start-Sleep -Seconds 2
@@ -260,6 +337,8 @@ function Show-RigStatus([object]$Deployment) {
         $_.LocalAddress -eq $Deployment.BindIp -or $_.LocalAddress -eq '0.0.0.0' -or $_.LocalAddress -eq '::'
     }
     Write-Host "listener    : $(if ($listening) { 'yes' } else { 'no' })"
+    $fw = Test-RigFirewallStatus $Deployment.BindIp $Deployment.Port
+    Write-Host "firewall    : $($fw.Detail)"
     $health = Get-RigHttpStatus ("http://{0}:{1}/healthz" -f $Deployment.BindIp, $Deployment.Port) 5
     Write-Host "healthz     : $(if ($health -gt 0) { "HTTP $health" } else { 'no response' })"
     return $true
@@ -274,19 +353,35 @@ if ($Action -eq 'Status') {
     exit 0
 }
 
+if ($Action -eq 'Firewall') {
+    $fwBind = if ($BindIp) { $BindIp.ToString() } elseif ($existing -and $existing.BindIp) { $existing.BindIp } else { Get-RigPrivateIPv4 }
+    $fwPort = if ($Port -gt 0) { $Port } elseif ($existing -and $existing.Port -gt 0) { $existing.Port } else { 8099 }
+    if (-not $fwBind) { throw 'Pass -BindIp or configure a deployment first.' }
+    if (-not (Test-RigAdmin)) {
+        throw 'Configuring Windows Firewall requires an elevated (Administrator) PowerShell session.'
+    }
+    if (-not (Set-RigFirewallRule $fwBind $fwPort)) {
+        throw "Could not configure Windows Firewall rule for ${fwBind}:$fwPort."
+    }
+    Write-Host "Configured private/tailnet inbound firewall rule for ${fwBind}:$fwPort."
+    exit 0
+}
+
 if ($Action -eq 'Export') {
     if (-not $existing) { throw 'No deployment found to export.' }
     $pythonExe = Get-RigPython $existing.Root
-    if (-not $pythonExe) { throw 'No Python interpreter found for the deployment.' }
+    if (-not $pythonExe) { throw 'No runnable Python 3.10+ interpreter found for the deployment.' }
     $targetRecord = if ($Record) { $Record } else { Join-Path $existing.Root 'rig-connection.json' }
     if (-not (Invoke-RigExport $pythonExe $existing.Root $targetRecord $existing.BindIp $existing.Port $existing.Tier)) {
         throw 'The endpoint did not verify; no new record was issued.'
     }
     $helper = Join-Path $existing.Root $helperRelative
     $code = (& $pythonExe $helper $targetRecord code | Out-String).Trim()
+    $copied = Set-RigClipboardText $code
     Write-Host "record      : $targetRecord"
     if ($code) {
-        Write-Host "connection  : $code"
+        $clipSuffix = if ($copied) { ' (copied to clipboard)' } else { '' }
+        Write-Host "connection  : $code$clipSuffix"
         Write-Host "client      : Setup-Client.cmd -ConnectCode `"$code`""
     }
     exit 0
@@ -298,6 +393,7 @@ if ($Action -eq 'Uninstall') {
         if ($orphan -and (Test-RigOurs $orphan -or $Force)) {
             Stop-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -Confirm:$false
+            [void](Remove-RigFirewallRule)
             Write-Host 'Removed scheduled task: rig-gateway (no deployment manifest was found)'
         } else {
             Write-Host 'No rig-gateway deployment was found.'
@@ -329,9 +425,14 @@ if ($Action -eq 'Uninstall') {
         if ((Get-RigField $saved 'root') -eq $existing.Root) { Remove-Item -LiteralPath $pointer -Force }
     }
     Stop-RigDeploymentProcess $existing.Port $existing.BindIp
+    if (Remove-RigFirewallRule) {
+        Write-Host "Removed Windows Firewall rule: $($script:RigFirewallRuleName)"
+    }
     if ($RemoveFiles) {
         $left = @()
-        foreach ($item in @('rig_gateway', 'skills', 'deploy', '.venv', 'pyproject.toml', 'README.md',
+        foreach ($item in @('rig_gateway', 'skills', 'deploy', 'docs', 'wheelhouse', '.venv',
+                            'pyproject.toml', 'README.md', 'README.en.md', 'LICENSE',
+                            'Setup-Host.cmd', 'Setup-Client.cmd', 'Doctor.cmd', 'Open-Panel.cmd',
                             'manifest.sha256', 'deployment.json', 'startup-logs')) {
             $path = Join-Path $existing.Root $item
             if (-not (Test-Path -LiteralPath $path)) { continue }
@@ -367,7 +468,7 @@ if (-not $target) { throw 'The deployment directory was not found.' }
 if ($BindIp) { $bind = $BindIp.ToString() }
 elseif ($existing -and $existing.BindIp) { $bind = $existing.BindIp }
 else { $bind = Get-RigPrivateIPv4 }
-if (-not $bind) { throw 'No private IPv4 address was found. Pass -BindIp explicitly.' }
+if (-not $bind) { throw 'No private IPv4 address was found. Pass -BindIp explicitly (or -BindIp 127.0.0.1 for same-PC use).' }
 
 $port = if ($Port -gt 0) { $Port } elseif ($existing -and $existing.Port -gt 0) { $existing.Port } else { 8099 }
 $tier = if ($Tier -gt 0) { $Tier } elseif ($existing -and $existing.Tier -gt 0) { $existing.Tier } else { 1 }
@@ -407,8 +508,7 @@ if ($tier -ge 2 -and -not (Test-Path -LiteralPath $sandbox)) {
     New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
 }
 
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-    [Security.Principal.WindowsBuiltInRole]::Administrator)
+$isAdmin = Test-RigAdmin
 if ($mode -eq 'Startup' -and -not $isAdmin) {
     throw 'A boot-time task runs as SYSTEM and needs an elevated shell. Use -Mode Logon or reopen as Administrator.'
 }
@@ -449,7 +549,8 @@ if ($restoreFiles) {
     }
 }
 try {
-    # Stop every task that may own the port before touching files or the venv.
+    # Stop every task and manifest-owned process (including a previous port when
+    # migrating ports) before touching files or rebuilding .venv.
     if ($existing) {
         foreach ($entry in $existing.Tasks) {
             if ($entry.Task.State -eq 'Running') {
@@ -461,6 +562,9 @@ try {
     if ($existingTask -and $existingTask.State -eq 'Running') {
         Stop-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\' -ErrorAction SilentlyContinue
     }
+    if ($existing -and $existing.Port -gt 0 -and ($existing.Port -ne $port -or $existing.BindIp -ne $bind)) {
+        Stop-RigDeploymentProcess $existing.Port $existing.BindIp
+    }
     Stop-RigDeploymentProcess $port $bind
     for ($i = 0; $i -lt 15; $i++) {
         $held = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
@@ -470,7 +574,7 @@ try {
     $held = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
     if ($held.Count) {
         $pids = ($held.OwningProcess | Sort-Object -Unique) -join ', '
-        throw "Port $port is still held by PID(s): $pids. Stop that process and rerun."
+        throw "Port $port is still held by PID(s): $pids. Stop that process or pick another -Port and rerun."
     }
 
     if ($restoreFiles) {
@@ -481,17 +585,12 @@ try {
         Write-Host "Using the source already present in $target"
     }
 
-    $pythonExe = if ($Python) { $Python } else { Get-RigPython $target }
-    if (-not $pythonExe) { throw 'No Python 3.10+ interpreter was found. Run Setup-Host.cmd to install it.' }
-    $venv = Join-Path $target '.venv\Scripts\python.exe'
-    if (-not (Test-Path -LiteralPath $venv -PathType Leaf)) {
-        & $pythonExe -m venv (Join-Path $target '.venv')
-        if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed.' }
-    }
+    $pythonExe = if ($Python) { Test-RigPythonCandidate -Exe $Python } else { $null }
+    if (-not $pythonExe) { $pythonExe = Get-RigPython -Root $target -IgnoreVenv }
+    if (-not $pythonExe) { throw 'No runnable Python 3.10+ interpreter was found. Run Setup-Host.cmd to install it.' }
+
     $extras = if ($tier -ge 2) { 'all' } else { 'mcp' }
-    Write-Host "Installing deployment into $venv ..."
-    & $venv -m pip install --upgrade --disable-pip-version-check "$target[$extras]"
-    if ($LASTEXITCODE -ne 0) { throw 'Gateway installation failed.' }
+    $venv = Install-RigVirtualEnv -BasePython $pythonExe -TargetRoot $target -SourcePath $source -Extras $extras -ForceOffline $Offline.IsPresent
 
     $runner = Join-Path $target 'deploy\Run-Task.ps1'
     if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) {
@@ -499,7 +598,7 @@ try {
     }
     if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw 'Run-Task.ps1 is missing from the deployment.' }
 
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BindIp "{2}" -Port {3} -Tier {4} -AutostartMode {5} -TaskName "{6}" -SandboxRoot "{7}"' -f `
+    $arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BindIp "{2}" -Port {3} -Tier {4} -AutostartMode {5} -TaskName "{6}" -SandboxRoot "{7}"' -f `
         $runner, $target, $bind, $port, $tier, $mode, $script:RigTaskName, $sandbox
     if ($tier -eq 3) { $arguments += ' -AllowTier3' }
     $taskAction = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument $arguments -WorkingDirectory $target
@@ -521,9 +620,23 @@ try {
         -Principal $principal -Settings $taskSettings -Description 'rig-gateway managed deployment' -Force | Out-Null
     Write-Host "Registered scheduled task: $($script:RigTaskName) ($mode)"
 
+    if ($bind -notlike '127.*') {
+        if ($isAdmin) {
+            if (Set-RigFirewallRule $bind $port) {
+                Write-Host "Configured Windows Firewall rule for private/tailnet TCP $port."
+            }
+        } else {
+            $fwStatus = Test-RigFirewallStatus $bind $port
+            if (-not $fwStatus.Covered) {
+                Write-Host ("Note: running without Administrator elevation; if remote PCs are blocked by Windows Firewall, run once as Administrator:`n" +
+                    "      powershell -NoProfile -ExecutionPolicy Bypass -File `"$target\deploy\Setup-Windows.ps1`" -Role Host -Action Firewall")
+            }
+        }
+    }
+
     Start-ScheduledTask -TaskName $script:RigTaskName -TaskPath '\'
     if (-not (Wait-RigListener $bind $port 90)) {
-        throw "The gateway did not listen on ${bind}:$port within 90 seconds."
+        throw "The gateway did not listen on ${bind}:$port within 90 seconds. Run Doctor.cmd to inspect startup-logs."
     }
 
     $targetRecord = if ($Record) { $Record } else { Join-Path $target 'rig-connection.json' }
@@ -581,11 +694,16 @@ try {
 
     $helper = Join-Path $target $helperRelative
     $code = (& $venv $helper $targetRecord code | Out-String).Trim()
+    $copied = Set-RigClipboardText $code
     Write-Host ''
     Write-Host "Verified http://${bind}:$port/mcp (Tier $tier, $mode)."
     Write-Host "Record      : $targetRecord"
-    if ($code) { Write-Host "Connection  : $code" }
+    if ($code) {
+        $clipSuffix = if ($copied) { ' (copied to clipboard)' } else { '' }
+        Write-Host "Connection  : $code$clipSuffix"
+    }
     Write-Host "Client      : Setup-Client.cmd -ConnectCode `"$code`""
+    Write-Host "Panel       : Open-Panel.cmd"
     Write-Host "Diagnose    : Doctor.cmd"
     exit 0
 } catch {

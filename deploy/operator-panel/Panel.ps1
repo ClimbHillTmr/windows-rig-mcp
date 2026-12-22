@@ -6,7 +6,7 @@ Add-Type -AssemblyName PresentationFramework
 $reader = New-Object System.Xml.XmlNodeReader $layout
 try { $window = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Close() }
 $ui = @{}
-foreach ($name in 'CopyBtn','RefreshBtn','StartBtn','BootBtn','TsBtn','GatewayState','TsState','BootState','Url','Message') {
+foreach ($name in 'CopyBtn','CopyCodeBtn','RefreshBtn','StartBtn','BootBtn','TsBtn','GatewayState','TsState','BootState','Url','Message') {
     $ui[$name] = $window.FindName($name)
 }
 $tsCli = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
@@ -24,6 +24,28 @@ function Get-DeploymentVersion([string]$Root) {
     }
 }
 
+function Get-ConnectionCode([string]$Root) {
+    if (-not $Root) { return $null }
+    $recordPath = Join-Path $Root 'rig-connection.json'
+    if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) { return $null }
+    try {
+        $rec = Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $h = [string]$rec.host
+        $hn = [string]$rec.hostname
+        $p = [int]$rec.port
+        $sb = [string]$rec.sandbox
+        $t = [int]$rec.tier
+        if (-not $h -or -not $hn -or $p -le 0 -or $t -le 0 -or -not $sb) { return $null }
+        $esc = { param([string]$s) $s.Replace('\', '\\').Replace('"', '\"') }
+        $compact = ('{{"host":"{0}","hostname":"{1}","port":{2},"sandbox":"{3}","tier":{4}}}' -f `
+            (& $esc $h), (& $esc $hn), $p, (& $esc $sb), $t)
+        $bytes = [Text.Encoding]::UTF8.GetBytes($compact)
+        return ('rig1:' + [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
+    } catch {
+        return $null
+    }
+}
+
 function Get-Deployment {
     $task = Get-ScheduledTask -TaskName 'rig-gateway' -TaskPath '\' -ErrorAction SilentlyContinue
     if (-not $task) {
@@ -36,12 +58,17 @@ function Get-Deployment {
             $task.Actions[0].Arguments -notmatch '^-I -m rig_gateway.server --transport streamable-http --host ([0-9.]+) --port ([0-9]+)$') { throw (Label Invalid) }
         $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $task.Actions[0].Execute))
         return [pscustomobject]@{Task=$task; TaskName='rig-gateway-user'; Trigger=$task.Triggers[0];
-            Address=$Matches[1]; Port=[int]$Matches[2]; Tier=1; LogonOnly=$true; Version=(Get-DeploymentVersion $root)}
+            Root=$root; Address=$Matches[1]; Port=[int]$Matches[2]; Tier=1; LogonOnly=$true;
+            Version=(Get-DeploymentVersion $root); Code=(Get-ConnectionCode $root)}
     }
     $actions = @($task.Actions)
     $triggers = @($task.Triggers)
-    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    if (-not $task -or $actions.Count -ne 1 -or $actions[0].Execute -ne $powershell) {
+    $allowedPs = @(
+        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),
+        (Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe')
+    )
+    $execPath = [Environment]::ExpandEnvironmentVariables([string]$actions[0].Execute)
+    if (-not $task -or $actions.Count -ne 1 -or ($allowedPs -notcontains $execPath)) {
         throw (Label Invalid)
     }
     $pattern = '-File\s+"([^"]+)"\s+-Root\s+"([^"]+)"\s+-BindIp\s+"?([0-9.]+)"?\s+-Port\s+(\d+)\s+-Tier\s+([123])'
@@ -54,8 +81,8 @@ function Get-Deployment {
     $trigger = if ($logonTrigger) { $logonTrigger } elseif ($bootTrigger) { $bootTrigger } else { $null }
     if (-not $trigger) { throw (Label Invalid) }
     [pscustomobject]@{Task=$task; TaskName='rig-gateway'; Trigger=$trigger;
-        Address=([ipaddress]$addr).ToString(); Port=$port; Tier=$tier; LogonOnly=([bool]$logonTrigger);
-        Version=(Get-DeploymentVersion $root)}
+        Root=$root; Address=([ipaddress]$addr).ToString(); Port=$port; Tier=$tier; LogonOnly=([bool]$logonTrigger);
+        Version=(Get-DeploymentVersion $root); Code=(Get-ConnectionCode $root)}
 }
 
 if ($Describe) { Get-Deployment; return }
@@ -73,16 +100,22 @@ function Get-TailscaleState {
     ($json | ConvertFrom-Json).BackendState
 }
 
+$script:CurrentCode = $null
+
 function Update-Panel {
     $ui.StartBtn.IsEnabled = $false
     $ui.BootBtn.IsEnabled = $false
     $ui.Url.Text = ''
     $ui.CopyBtn.IsEnabled = $false
+    $ui.CopyCodeBtn.IsEnabled = $false
     $ui.BootState.Text = ''
+    $script:CurrentCode = $null
     try {
         $d = Get-Deployment
         $ui.Url.Text = 'http://{0}:{1}/mcp' -f $d.Address, $d.Port
         $ui.CopyBtn.IsEnabled = $true
+        $script:CurrentCode = $d.Code
+        $ui.CopyCodeBtn.IsEnabled = [bool]$d.Code
         $listeners = @(Get-Listeners $d)
         $listener = if ($listeners.LocalAddress -contains $d.Address) { Label Listening }
                     elseif ($listeners.Count) { Label Busy } else { Label Idle }
@@ -121,6 +154,15 @@ function Invoke-PanelAction([scriptblock]$action) {
 
 $ui.CopyBtn.Add_Click({ try { [Windows.Clipboard]::SetText($ui.Url.Text); $ui.Message.Text = Label Copied }
                          catch { $ui.Message.Text = $_.Exception.Message } })
+$ui.CopyCodeBtn.Add_Click({
+    try {
+        if (-not $script:CurrentCode) { $ui.Message.Text = Label CodeMissing; return }
+        [Windows.Clipboard]::SetText($script:CurrentCode)
+        $ui.Message.Text = Label CodeCopied
+    } catch {
+        $ui.Message.Text = $_.Exception.Message
+    }
+})
 $ui.RefreshBtn.Add_Click({ Update-Panel })
 $ui.StartBtn.Add_Click({ Invoke-PanelAction {
     $d = Get-Deployment
@@ -152,7 +194,8 @@ $ui.TsBtn.Add_Click({ Invoke-PanelAction {
 Update-Panel
 if ($Inspect) {
     [pscustomobject]@{ Endpoint=$ui.Url.Text; Gateway=$ui.GatewayState.Text; Tailscale=$ui.TsState.Text
-        Autostart=$ui.BootState.Text; StartAvailable=$ui.StartBtn.IsEnabled; BootControl=$ui.BootBtn.IsEnabled }
+        Autostart=$ui.BootState.Text; StartAvailable=$ui.StartBtn.IsEnabled; BootControl=$ui.BootBtn.IsEnabled
+        CodeAvailable=$ui.CopyCodeBtn.IsEnabled }
     return
 }
 [void]$window.ShowDialog()
