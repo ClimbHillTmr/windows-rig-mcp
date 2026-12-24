@@ -169,7 +169,7 @@ class AuditLogger:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
             fd = os.open(str(self.path), flags, 0o600)
             try:
-                if sys.platform != "win32":
+                if sys.platform != "win32" and hasattr(os, "fchmod"):
                     try:
                         os.fchmod(fd, 0o600)
                     except OSError:
@@ -834,6 +834,7 @@ def build_mobile_safe_tools(
         """OS, CPU, memory, disk and uptime of the host. Read-only."""
         def _impl() -> tuple[dict[str, Any], int]:
             import platform
+
             import psutil
 
             boot = psutil.boot_time()
@@ -1582,7 +1583,7 @@ def wrap_mobile_safe_asgi(
                 www_auth = (
                     f'Bearer realm="rig-gateway", '
                     f'resource_metadata="{origin}{mcp_prefix}/.well-known/oauth-protected-resource"'
-                ).encode("utf-8")
+                ).encode()
             else:
                 www_auth = b'Bearer realm="rig-gateway"'
             audit.write_event(

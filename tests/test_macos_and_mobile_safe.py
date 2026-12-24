@@ -622,7 +622,7 @@ class TestMacOsLaunchersAndOps:
             if sys.platform != "win32":
                 assert os.access(path, os.X_OK), f"{rel} must be executable"
 
-    def test_launchagent_plist_and_funnel_fail_closed_gate(self, tmp_path: Path):
+    def test_launchagent_plist_and_funnel_fail_closed_gate(self, tmp_path: Path, monkeypatch):
         import macos_ops
 
         plist_dict = macos_ops.build_launchagent_plist(
@@ -649,6 +649,14 @@ class TestMacOsLaunchersAndOps:
         assert len(cfg_data["oauth"]["client_secret"]) >= 24
         if sys.platform != "win32":
             assert (cfg_file.stat().st_mode & 0o777) == 0o600
+
+        # Simulate Windows Python (no os.fchmod) to prevent fd-leak / WinError 32 regressions.
+        win_sim_dir = tmp_path / "win_sim"
+        win_sim_dir.mkdir()
+        with monkeypatch.context() as mp:
+            mp.delattr(os, "fchmod", raising=False)
+            win_cfg_file, _ = macos_ops.ensure_mobile_safe_config_file(win_sim_dir)
+            assert win_cfg_file.is_file()
 
         (tmp_path / "deployment.json").write_text(
             json.dumps({"profile": "standard", "bind_ip": "127.0.0.1", "port": 8099}),

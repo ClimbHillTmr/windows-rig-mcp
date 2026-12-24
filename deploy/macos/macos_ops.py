@@ -69,16 +69,16 @@ def _atomic_write_json(path: Path, payload: dict[str, Any], *, mode: int | None 
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
-        if mode is not None:
-            try:
-                os.fchmod(fd, mode)
-            except OSError:
-                pass
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if mode is not None and hasattr(os, "fchmod"):
+                try:
+                    os.fchmod(handle.fileno(), mode)
+                except OSError:
+                    pass
             json.dump(payload, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
         os.replace(tmp, path)
-        if mode is not None:
+        if mode is not None and sys.platform != "win32":
             try:
                 os.chmod(path, mode)
             except OSError:
@@ -190,7 +190,7 @@ def get_funnel_status() -> dict[str, Any]:
                     handlers.update(host_cfg.get("Handlers") or {})
             paths = sorted(handlers.keys())
             mcp_only = bool(paths) and all(
-                p == "/mcp" or p.startswith("/mcp/") or p.startswith("/.well-known")
+                p == "/mcp" or p.startswith(("/mcp/", "/.well-known"))
                 for p in paths
             )
             return {
@@ -994,7 +994,7 @@ def run_doctor(
             else:
                 print("       logs: none yet")
 
-    print("")
+    print()
     if failures == 0:
         print("RESULT: OK")
         return 0
@@ -1412,7 +1412,7 @@ def cmd_host(argv: list[str], base_python: str) -> int:
         },
     )
 
-    print("")
+    print()
     if profile == MOBILE_SAFE_PROFILE:
         oauth_info = (mobile_cfg_data or {}).get("oauth") or {}
         print(f"Verified http://{bind_ip}:{port}/mcp (profile=mobile-safe, launchd).")
@@ -1541,4 +1541,4 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from exc
