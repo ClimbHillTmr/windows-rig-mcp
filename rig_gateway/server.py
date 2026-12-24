@@ -59,9 +59,9 @@ except ImportError:  # mcp 2.x
                     "Run Setup-Host.cmd or: python -m pip install 'rig-gateway[mcp]'"
                 )
 
-from . import __version__, runtime
-from .context import identity
-from .pathpolicy import (
+from . import __version__, runtime  # noqa: E402
+from .context import identity  # noqa: E402
+from .pathpolicy import (  # noqa: E402
     PathDenied,
     active_root,
     describe_policy,
@@ -180,7 +180,7 @@ def _desktop_health(ident: dict[str, Any]) -> dict[str, Any]:
     return health
 
 
-_AUTOSTART_SCOPES = {"startup": "boot", "logon": "logon"}
+_AUTOSTART_SCOPES = {"startup": "boot", "logon": "logon", "launchd": "logon"}
 
 
 def _mode_block(ident: dict[str, Any]) -> dict[str, Any]:
@@ -355,12 +355,15 @@ def system_info() -> dict:
 
     boot = psutil.boot_time()
     disk_percent = None
-    if platform.system() == "Windows":
-        sys_drive = os.environ.get("SystemDrive", "C:").rstrip("\\/") + "\\"
-        try:
-            disk_percent = psutil.disk_usage(sys_drive).percent
-        except OSError:
-            disk_percent = None
+    disk_root = (
+        (os.environ.get("SystemDrive", "C:").rstrip("\\/") + "\\")
+        if platform.system() == "Windows"
+        else "/"
+    )
+    try:
+        disk_percent = psutil.disk_usage(disk_root).percent
+    except OSError:
+        disk_percent = None
     sandbox = active_root()
     info: dict[str, Any] = {
         "system": f"{platform.system()} {platform.release()} ({platform.machine()})",
@@ -401,7 +404,7 @@ def list_processes(limit: int = 25, sort_by: str = "memory") -> dict:
     return {"total": len(procs), "returned": min(limit, len(procs)), "processes": sorted(procs, key=key)[:limit]}
 
 
-def list_directory(path: str = "C:\\", show_hidden: bool = False) -> dict:
+def list_directory(path: str = "C:\\" if os.name == "nt" else "/", show_hidden: bool = False) -> dict:
     """List a remote directory. Read-only; not restricted to the sandbox root."""
     target = resolve_read_path(path)
     import os as _os
@@ -540,7 +543,7 @@ def delete_path(path: str, recursive: bool = False) -> dict:
     resolved = _write(path)
     import shutil
 
-    p = resolved.rstrip("\\")
+    p = resolved.rstrip("\\") if os.name == "nt" else (resolved.rstrip("/") or "/")
     if os.path.isdir(p):
         if not recursive:
             raise Denied(f"{p} is a directory. Pass recursive=True to delete it and its contents.")
@@ -694,8 +697,48 @@ def press_keys(keys: str) -> dict:
     return {"pressed": keys}
 
 
-def build(enable_tier2: bool, enable_tier3: bool) -> FastMCP:
-    """Register only the selected cumulative tiers on an independent server."""
+def build(
+    enable_tier2: bool,
+    enable_tier3: bool,
+    *,
+    profile: str = "standard",
+    mobile_config: Any | None = None,
+    audit_logger: Any | None = None,
+) -> FastMCP:
+    """Register only the selected cumulative tiers (or mobile-safe allowlist) on a server."""
+    if profile == "mobile-safe":
+        if enable_tier2 or enable_tier3:
+            raise ValueError("mobile-safe profile forbids --enable-tier2 and --enable-tier3.")
+        from .mobile_safe import (
+            AuditLogger,
+            MobileSafeConfig,
+            build_mobile_safe_tools,
+            load_mobile_safe_config,
+        )
+
+        cfg: MobileSafeConfig = (
+            mobile_config if isinstance(mobile_config, MobileSafeConfig) else load_mobile_safe_config(mobile_config)
+        )
+        audit = audit_logger if isinstance(audit_logger, AuditLogger) else AuditLogger(cfg.audit_log_path)
+        server = FastMCP("rig-gateway")
+        tiers = {"tier1": False, "tier2": False, "tier3": False, "profile": "mobile-safe"}
+        for fn in build_mobile_safe_tools(
+            cfg,
+            audit,
+            denied_cls=Denied,
+            mode_block_fn=_mode_block,
+            runtime_block_fn=_runtime_block,
+            desktop_health_fn=_desktop_health,
+            kill_tree_fn=_kill_command_tree,
+            output_tail_fn=_command_output_tail,
+        ):
+            server.add_tool(fn)
+        _register_health_route(server, tiers)
+        return server
+
+    if profile != "standard":
+        raise ValueError(f"Unsupported profile {profile!r}; expected 'standard' or 'mobile-safe'.")
+
     server = FastMCP("rig-gateway")
     tiers = {"tier1": True,
              "tier2": bool(enable_tier2 or enable_tier3),
@@ -763,11 +806,88 @@ def main() -> None:
     ap.add_argument("--transport", default="stdio", choices=["stdio", "streamable-http"])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8099)
+    ap.add_argument(
+        "--profile",
+        default=os.environ.get("RIG_PROFILE", "standard").strip() or "standard",
+        choices=["standard", "mobile-safe"],
+        help="security profile: standard (default private-network tiers) or mobile-safe (auth + strict allowlist)",
+    )
+    ap.add_argument(
+        "--mobile-config",
+        default=os.environ.get("RIG_MOBILE_CONFIG", "").strip(),
+        help="JSON policy/auth configuration file for --profile mobile-safe",
+    )
+    ap.add_argument(
+        "--audit-log",
+        default=os.environ.get("RIG_AUDIT_LOG", "").strip(),
+        help="JSONL audit log path for --profile mobile-safe",
+    )
     ap.add_argument("--enable-tier2", action="store_true",
                     help="screenshot and file mutation tools")
     ap.add_argument("--enable-tier3", action="store_true",
                     help="command execution and keystroke injection (needs RIG_ALLOW_TIER3=1 too)")
     args = ap.parse_args()
+
+    if args.profile == "mobile-safe":
+        if args.enable_tier2 or args.enable_tier3:
+            raise SystemExit("Refusing startup: --profile mobile-safe forbids --enable-tier2 and --enable-tier3.")
+        if args.transport != "streamable-http":
+            raise SystemExit("Refusing startup: --profile mobile-safe requires --transport streamable-http.")
+        if args.host in ("0.0.0.0", "::"):
+            raise SystemExit(
+                f"Refusing startup: --profile mobile-safe must not bind {args.host!r}; "
+                "bind 127.0.0.1 (or a specific Tailscale interface) behind Tailscale Funnel."
+            )
+        from .mobile_safe import (
+            AuditLogger,
+            build_mobile_safe_http_app,
+            load_mobile_safe_config,
+        )
+
+        try:
+            mobile_cfg = load_mobile_safe_config(
+                args.mobile_config or None,
+                audit_log=args.audit_log or None,
+            )
+            mobile_cfg.validate_for_serve()
+        except ValueError as exc:
+            raise SystemExit(f"Refusing startup (--profile mobile-safe): {exc}") from exc
+
+        audit = AuditLogger(mobile_cfg.audit_log_path)
+        tiers: dict[str, Any] = {
+            "tier1": False,
+            "tier2": False,
+            "tier3": False,
+            "profile": "mobile-safe",
+        }
+        ident = identity()
+        started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
+        manifest = runtime.write(
+            host=args.host,
+            port=args.port,
+            transport=args.transport,
+            profile="mobile-safe",
+            tiers=tiers,
+            started_at=started_at,
+            identity=ident,
+        )
+        print(
+            f"rig-gateway {__version__} [mobile-safe]: {ident.get('user')} "
+            f"manifest {manifest}; audit {audit.path}",
+            file=sys.stderr,
+        )
+        server = build(
+            False,
+            False,
+            profile="mobile-safe",
+            mobile_config=mobile_cfg,
+            audit_logger=audit,
+        )
+        asgi_app = build_mobile_safe_http_app(server, mobile_cfg, audit, host=args.host)
+        import uvicorn
+
+        uvicorn.run(asgi_app, host=args.host, port=args.port, log_level="info")
+        return
 
     tiers = {"tier1": True,
              "tier2": bool(args.enable_tier2 or args.enable_tier3),

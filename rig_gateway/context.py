@@ -97,6 +97,8 @@ def _username() -> str:
 
 
 def _env_user() -> str:
+    if not _WINDOWS:
+        return os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown"
     user = os.environ.get("USERNAME", "")
     domain = os.environ.get("USERDOMAIN", "")
     if domain and user:

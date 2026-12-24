@@ -48,6 +48,28 @@ Windows Rig MCP 是一个自托管的 MCP 服务，让 **Codex**、**Claude Code
 - **团队成员**：管理员在 Tailscale **Users** 邀请对方自己的账号，允许访问目标机的网关端口。
 - **外部协作者**：通过 **Machines -> Share** 共享指定目标机，核对双方的访问规则。每台获准的使用机可以复用同一份连接记录。[邀请与设备共享](https://tailscale.com/docs/reference/inviting-vs-sharing)
 
+## macOS 常驻部署与 Gemini 手机端连接器（Tailscale Funnel + OAuth）
+
+仓库根目录同时提供与 Windows 4 个 `.cmd` 并列的 **macOS 启动器**（完整保留 Windows 行为不变）：[setup-host.command](setup-host.command)（`Install` / `Upgrade` / `Status` / `Export` / `Funnel` / `Doctor` / `Uninstall`）、[setup-client.command](setup-client.command)（解析剪贴板或命令行 `rig1:` 连接码写入 Codex / Claude / Cursor / Gemini CLI / VS Code）、[open-panel.command](open-panel.command) 与 [doctor.command](doctor.command)。后台常驻采用用户级 `launchd` LaunchAgent（`~/Library/LaunchAgents/com.rig-gateway.agent.plist`），默认仅监听本机回环 `127.0.0.1:8099`，无需修改防火墙。
+
+面向 **Gemini 手机端 App** 自定义连接器时，启用严格 fail-closed 的 `--profile mobile-safe` 模式（强制 OAuth 2.1 PKCE `S256` / Bearer 鉴权，未鉴权一律返回 `HTTP 401`；禁止任意 Shell、`eval` 与写文件，仅开放 `host_status`、`system_info`、白名单目录只读 `read_file`、预设仓库 `run_checks`（`pytest` / `ruff`）及 SHA-256 校验脚本 `run_approved_script`，所有调用写入 `0600` 本地 `audit.jsonl`）：
+
+```bash
+# 1. 安装 mobile-safe 模式（监听 127.0.0.1:8099，自动生成 0600 mobile-safe.json 凭据）
+./setup-host.command Install --profile mobile-safe --port 8099 \
+  --read-root "$HOME/GitHub/windows-rig-mcp/docs" \
+  --approve-repo "windows-rig-mcp=$HOME/GitHub/windows-rig-mcp"
+
+# 2. 开启仅限 /mcp 路径的 Tailscale Funnel 反代（不暴露根路径 / 或 SSH）
+./setup-host.command Funnel --with-oauth-discovery
+
+# 3. 查看连接器 URL 与凭据位置，在 https://gemini.google.com/customize/connectors 填入 Client ID/Secret 绑定
+./setup-host.command Export
+./doctor.command
+```
+
+完整配置说明见 [macOS 部署与 Gemini 手机端连接器指南](docs/macos-gemini-connector.md)。
+
 ## 真机操作面板
 
 双击根目录的 [Open-Panel.cmd](Open-Panel.cmd)（或 [deploy/operator-panel/Open-Panel.cmd](deploy/operator-panel/Open-Panel.cmd)）。顶部显示可复制的 MCP 地址、**复制连接码**按钮、版本和监听状态，下方显示 Tailscale 和自启动状态。面板显示 `deployment.json` 中的版本；登录任务可切换**登录启动**，开机任务可切换**开机触发**，旧 `rig-gateway-user` 任务仍可识别。[面板与任务权限](docs/operations.md#真机操作面板)

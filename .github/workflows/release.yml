@@ -30,8 +30,27 @@ jobs:
           python deploy/New-PackageManifest.py
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File deploy/Deploy-OnRig.ps1 -Root "$env:GITHUB_WORKSPACE" -VerifyOnly
 
+  verify-macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install runtime and test dependencies
+        run: python -m pip install ".[mcp]" pytest ruff
+      - name: Validate macOS launcher shell syntax
+        run: bash -n setup-host.command setup-client.command open-panel.command doctor.command deploy/macos/common.sh deploy/macos/run_launchd.sh
+      - name: Lint cross-platform and security modules
+        run: python -m ruff check rig_gateway deploy tests/test_macos_and_mobile_safe.py tests/test_pathpolicy.py
+      - name: Run Python regression and security interception tests
+        run: python -m pytest tests -q
+      - name: Exercise macOS panel inspection
+        run: ./open-panel.command --inspect
+
   publish:
-    needs: verify
+    needs: [verify, verify-macos]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5

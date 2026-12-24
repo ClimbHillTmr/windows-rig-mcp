@@ -5,6 +5,7 @@ Start with the root [README](../README.en.md). For everyday deployment and maint
 | What you need | Read |
 |---|---|
 | New Windows PC one-click setup (Tailscale, LAN, or offline bundle), upgrade, rollback, or firewall setup | [README](../README.en.md), sections "One-click setup on a new Windows PC" and "Ports, upgrades and management actions" |
+| macOS `launchd` deployment & Tailscale Funnel + OAuth setup for Gemini mobile connectors | [macos-gemini-connector.en.md](macos-gemini-connector.en.md) |
 | Host control panel, manual foreground launch, tier permissions, air-gapped/no-Git hosts, and troubleshooting | [operations.en.md](operations.en.md) |
 | Have an AI perform first-time host + client setup end to end | [ai-setup.en.md](ai-setup.en.md) |
 | Have an AI verify an existing connection (read-only) | [ai-connect.en.md](ai-connect.en.md) |

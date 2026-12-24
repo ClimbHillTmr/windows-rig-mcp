@@ -56,6 +56,28 @@ Double-click `Setup-Client.cmd` on the client PC (or pass `-ConnectCode "rig1:..
 - **A teammate** can accept an invitation under Tailscale **Users** using their own account. Grant access to the gateway port.
 - **An external collaborator** can accept a single-machine share under **Machines -> Share**. Check both tailnets' access policies. Authorized clients can reuse the same host code or record. [Inviting vs. sharing](https://tailscale.com/docs/reference/inviting-vs-sharing)
 
+## macOS setup & Gemini mobile connector (Tailscale Funnel + OAuth)
+
+Alongside the four Windows `.cmd` launchers (which remain unchanged), the repository root ships four parallel **macOS `.command` launchers**: [setup-host.command](setup-host.command) (`Install` / `Upgrade` / `Status` / `Export` / `Funnel` / `Doctor` / `Uninstall`), [setup-client.command](setup-client.command) (decodes `rig1:` pairing codes and configures Codex, Claude Code, Cursor, Gemini CLI, or VS Code), [open-panel.command](open-panel.command), and [doctor.command](doctor.command). Background persistence uses a user `launchd` LaunchAgent (`~/Library/LaunchAgents/com.rig-gateway.agent.plist`) bound to `127.0.0.1:8099` by default without modifying firewall rules.
+
+To connect a Mac safely to **Gemini Custom Connectors** on web and mobile, enable the fail-closed `--profile mobile-safe` mode (enforces OAuth 2.1 PKCE `S256` / Bearer authentication returning `HTTP 401` when unauthenticated; disables arbitrary shell, `eval`, and file writes; registers only `host_status`, `system_info`, allowlist-confined `read_file`, preset-repo `run_checks` (`pytest` / `ruff`), and SHA-256-verified `run_approved_script`; and logs every call to a `0600` local `audit.jsonl`):
+
+```bash
+# 1. Install mobile-safe LaunchAgent on 127.0.0.1:8099 (writes 0600 mobile-safe.json secrets)
+./setup-host.command Install --profile mobile-safe --port 8099 \
+  --read-root "$HOME/GitHub/windows-rig-mcp/docs" \
+  --approve-repo "windows-rig-mcp=$HOME/GitHub/windows-rig-mcp"
+
+# 2. Enable path-scoped Tailscale Funnel (/mcp only; never exposes '/' or SSH)
+./setup-host.command Funnel --with-oauth-discovery
+
+# 3. Inspect endpoint + credentials, then link at https://gemini.google.com/customize/connectors
+./setup-host.command Export
+./doctor.command
+```
+
+See the full step-by-step guide in [macOS Deployment & Gemini Mobile Connector](docs/macos-gemini-connector.en.md).
+
 ## Host control panel
 
 Double-click [Open-Panel.cmd](Open-Panel.cmd) at the root (or `deploy\operator-panel\Open-Panel.cmd`). The panel displays the MCP URL, **Copy URL** and **Copy `rig1:` Code** buttons, version, and listener state above Tailscale and autostart controls. [Host controls and permissions](docs/operations.en.md#windows-operator-panel)

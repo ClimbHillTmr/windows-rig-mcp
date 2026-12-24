@@ -21,6 +21,10 @@ Self-hosted MCP server (`rig_gateway/`), Windows one-click installers (`Setup-Ho
 - **One Autostart Task & Hidden Interactive Session**: `Host-Deployment.ps1` owns the single `\rig-gateway` scheduled task (migrating legacy `rig-gateway-user` / `rig-gateway-logon` tasks) and runs `Run-Task.ps1` with `-WindowStyle Hidden`. In `-Mode Logon` (`Interactive` logon token), this prevents fragile desktop console popups while preserving `WinSta0` `interactive=True`. `-Mode Startup` runs as `SYSTEM` in Session 0 (`interactive=False`), where `capture_screen`, `type_text`, and `press_keys` refuse cleanly with `SESSION_NOT_INTERACTIVE`.
 - **Identify Processes by Runtime Manifest, Never Command-Line Matching**: `runtime.py` atomically records `pid` and `process_create_time` (with a Win32 `GetProcessTimes` stdlib fallback to detect Windows PID recycling). Management scripts match manifest PID + listening port so an operator script never kills itself.
 
+## 2.2 macOS LaunchAgent & Mobile-Safe Public Connector Profile
+- **Parallel macOS Launchers**: `setup-host.command`, `setup-client.command`, `open-panel.command`, and `doctor.command` (LF line endings, `+x`), backed by `deploy/macos/` and `~/Library/LaunchAgents/com.rig-gateway.agent.plist` (`127.0.0.1` default bind; `psutil` + `ps -p <pid> -o lstart=` anti-PID-reuse fallback).
+- **`--profile mobile-safe` (`rig_gateway/mobile_safe.py`)**: Required whenever exposing `/mcp` via `tailscale funnel`. Enforces fail-closed `HTTP 401` OAuth 2.1 (Authorization Code + PKCE `S256` / stable Refresh Token / Client Credentials) or `>=32`-char Bearer authentication, `HTTP 421` Host header guard (`127.0.0.1` / `localhost` / `*.ts.net`), a strict 5-tool allowlist (`host_status`, `system_info`, allowlist-confined `read_file`, `shell=False` `run_checks` for `pytest`/`ruff`, and SHA-256-verified `run_approved_script`), and mandatory `0600` JSONL audit logging (`audit.jsonl`).
+
 ## 3. Verification
 ```powershell
 python -m pytest tests -q

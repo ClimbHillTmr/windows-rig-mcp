@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 import ipaddress
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sys
 from urllib.parse import urlsplit
@@ -106,6 +106,12 @@ def inspect_policy(args, tools):
     return json.loads(client.call("host_status", {}))["policy"]
 
 
+def _same_sandbox_path(actual: str, expected: str) -> bool:
+    if actual.startswith("/") or expected.startswith("/"):
+        return PurePosixPath(actual) == PurePosixPath(expected)
+    return PureWindowsPath(actual) == PureWindowsPath(expected)
+
+
 def check_endpoint(args, tools):
     policy = inspect_policy(args, tools)
     root = policy["sandbox_root"]
@@ -114,7 +120,7 @@ def check_endpoint(args, tools):
                    and root == "(unset -- all writes will be refused)")
     else:
         matches = (policy["writes_confined_to_root"] is True
-                   and PureWindowsPath(root) == PureWindowsPath(args.expect_sandbox))
+                   and _same_sandbox_path(root, args.expect_sandbox))
     if not matches:
         raise RepairError("Sandbox or write confinement differs from the deployment record.")
 
@@ -198,9 +204,13 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.codex_entry) or not 1 <= args.port <= 65535:
         parser.error("Invalid Codex entry name or deployment port.")
-    root = PureWindowsPath(args.expect_sandbox)
-    if not ((args.expect_sandbox == "unset" and args.tier == 1)
-            or (root.is_absolute() and ".." not in root.parts)):
+    win_root = PureWindowsPath(args.expect_sandbox)
+    posix_root = PurePosixPath(args.expect_sandbox)
+    valid_root = (
+        (win_root.is_absolute() and ".." not in win_root.parts)
+        or (posix_root.is_absolute() and ".." not in posix_root.parts)
+    )
+    if not ((args.expect_sandbox == "unset" and args.tier == 1) or valid_root):
         parser.error("Supply the expected absolute sandbox path, or unset for Tier 1.")
     try:
         asyncio.run(repair(args))

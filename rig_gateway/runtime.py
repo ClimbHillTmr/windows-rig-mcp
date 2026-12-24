@@ -11,8 +11,11 @@ that most recently started.
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -31,7 +34,7 @@ def manifest_path() -> Path:
     explicit = os.environ.get("RIG_RUNTIME_MANIFEST", "").strip()
     if explicit:
         return Path(explicit)
-    if os.name == "nt":
+    if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
         return Path(base) / "rig-gateway" / "runtime.json"
     state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
@@ -74,6 +77,54 @@ def _win32_pid_probe(pid: int) -> tuple[bool, float | None]:
         kernel32.CloseHandle(handle)
 
 
+def parse_ps_lstart(raw: str, *, utc: bool = True) -> float | None:
+    """Parse ``LC_ALL=C ps -p <pid> -o lstart=`` output into epoch seconds."""
+    text = " ".join((raw or "").strip().split())
+    if not text:
+        return None
+    try:
+        parsed = time.strptime(text, "%a %b %d %H:%M:%S %Y")
+    except ValueError:
+        return None
+    epoch = calendar.timegm(parsed) if utc else time.mktime(parsed)
+    return round(float(epoch), 3)
+
+
+def _posix_kill_probe(pid: int) -> tuple[bool | None, float | None]:
+    try:
+        os.kill(int(pid), 0)
+        return True, None
+    except ProcessLookupError:
+        return False, None
+    except PermissionError:
+        return True, None
+    except OSError:
+        return None, None
+
+
+def _darwin_pid_probe(pid: int) -> tuple[bool | None, float | None]:
+    """Stdlib macOS fallback via ``ps -p <pid> -o lstart=`` when psutil is absent."""
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
+    try:
+        proc = subprocess.run(
+            ["ps", "-p", str(int(pid)), "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return _posix_kill_probe(int(pid))
+
+    text = proc.stdout.strip()
+    if proc.returncode == 0 and text:
+        return True, parse_ps_lstart(text, utc=True)
+    # ps exits non-zero when the PID does not exist (or cannot be inspected).
+    alive, _ = _posix_kill_probe(int(pid))
+    return alive, None
+
+
 def _probe_process(pid: int) -> tuple[bool | None, float | None]:
     """Return (alive, create_time_epoch_seconds) using psutil or OS stdlib."""
     if not pid or int(pid) <= 0:
@@ -93,24 +144,18 @@ def _probe_process(pid: int) -> tuple[bool | None, float | None]:
     except Exception:  # noqa: BLE001
         return None, None
 
-    if os.name == "nt":
+    if sys.platform == "win32":
         try:
             return _win32_pid_probe(int(pid))
         except Exception:  # noqa: BLE001
             return None, None
-    try:
-        os.kill(int(pid), 0)
-        return True, None
-    except ProcessLookupError:
-        return False, None
-    except PermissionError:
-        return True, None
-    except OSError:
-        return None, None
+    if sys.platform == "darwin":
+        return _darwin_pid_probe(int(pid))
+    return _posix_kill_probe(int(pid))
 
 
 def _process_create_time(pid: int | None = None) -> float | None:
-    """Process start timestamp (epoch seconds) to detect Windows PID recycling."""
+    """Process start timestamp (epoch seconds) to detect PID recycling."""
     _, ct = _probe_process(os.getpid() if pid is None else int(pid))
     return ct
 
@@ -151,9 +196,9 @@ def status() -> dict[str, Any]:
     """Presence and liveness of the manifest, without assuming it is ours.
 
     ``stale`` means the file names a process that no longer exists (or whose PID
-    was recycled by Windows for a newer process). A stale record is what a
-    crashed or killed gateway leaves behind; callers should not read it as
-    "the server is running".
+    was recycled for a newer process). A stale record is what a crashed or
+    killed gateway leaves behind; callers should not read it as "the server is
+    running".
     """
     path = manifest_path()
     payload = read()

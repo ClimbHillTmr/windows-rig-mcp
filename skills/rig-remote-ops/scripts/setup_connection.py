@@ -5,10 +5,11 @@ import base64
 import ipaddress
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from repair_codex import (RepairError, RIG_GATEWAY_TOOLS, RIG_TIER2_TOOLS, RIG_TIER3_TOOLS,
@@ -106,7 +107,7 @@ def export_record(path, args):
         if args.tier != 1 or sandbox != "(unset -- all writes will be refused)":
             raise ValueError("Unexpected deployment sandbox policy.")
         sandbox = "unset"
-    elif not PureWindowsPath(sandbox).is_absolute():
+    elif not (PureWindowsPath(sandbox).is_absolute() or PurePosixPath(sandbox).is_absolute()):
         raise ValueError("Expected an absolute sandbox path.")
     record = dict(host=str(args.host), port=args.port, tier=args.tier, hostname=args.expect_hostname, sandbox=sandbox)
     _atomic_write_json(path, record)
@@ -157,6 +158,8 @@ def connect_vscode(args, url, config_dir: Path | None = None):
         base = Path(os.environ["RIG_VSCODE_USER_DIR"])
     elif os.name == "nt" and os.environ.get("APPDATA"):
         base = Path(os.environ["APPDATA"]) / "Code" / "User"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "Code" / "User"
     else:
         base = Path.home() / ".config" / "Code" / "User"
     target = _merge_json_mcp_entry(base / "mcp.json", "servers", args.codex_entry, {"type": "http", "url": url})

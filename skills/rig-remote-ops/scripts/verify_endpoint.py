@@ -261,6 +261,7 @@ RIG_GATEWAY_TOOLS = "host_status,system_info,list_processes,list_directory,read_
 RIG_TIER2_TOOLS = (RIG_GATEWAY_TOOLS + ",capture_screen,write_file,make_directory,"
                    "move_path,delete_path,transfer_in,transfer_out")
 RIG_TIER3_TOOLS = RIG_TIER2_TOOLS + ",run_command,type_text,press_keys"
+RIG_MOBILE_SAFE_TOOLS = "host_status,read_file,run_approved_script,run_checks,system_info"
 RIG_GATEWAY_READ_TOOL = "read_file"
 
 # "Connected, then dropped without a byte." 10054 is WSAECONNRESET, 10053 is
@@ -282,9 +283,9 @@ def main() -> None:
                     help="required: expect 401/403 unauthenticated. none: rig-gateway's "
                          "documented default (no built-in auth). auto: accept either, "
                          "and say which was observed.")
-    ap.add_argument("--profile", default="rig-gateway", choices=["rig-gateway", "vendor"],
-                    help="which tool naming to expect; 'vendor' is the older "
-                         "GetSystemInfo/FileRead naming")
+    ap.add_argument("--profile", default="rig-gateway", choices=["rig-gateway", "mobile-safe", "vendor"],
+                    help="which tool naming to expect; 'mobile-safe' expects the 5-tool "
+                         "public/mobile allowlist; 'vendor' is the older GetSystemInfo/FileRead naming")
     inventory = ap.add_mutually_exclusive_group()
     inventory.add_argument("--tier", type=int, choices=(1, 2, 3),
                            help="expected rig-gateway tier (default: 1)")
@@ -294,8 +295,8 @@ def main() -> None:
                     help="read-only tier-1 tool to call for the live check; defaults per profile")
     ap.add_argument("--call-args", default=None,
                     help="JSON object of arguments for --call-tool")
-    ap.add_argument("--expect-in-text", default="Windows",
-                    help="substring the call result must contain; empty string skips")
+    ap.add_argument("--expect-in-text", default=None,
+                    help="substring the call result must contain (defaults to Windows or Darwin); empty string skips")
     ap.add_argument("--expect-hostname", default=None,
                     help="only set this if a tool genuinely reports the hostname")
     ap.add_argument("--expect-marker-file", default=None,
@@ -307,6 +308,12 @@ def main() -> None:
     if args.profile == "rig-gateway":
         tiers = {1: RIG_GATEWAY_TOOLS, 2: RIG_TIER2_TOOLS, 3: RIG_TIER3_TOOLS}
         args.expect_tools = args.expect_tools or tiers[args.tier or 1]
+        args.call_tool = args.call_tool or "system_info"
+        args.marker_tool = args.marker_tool or RIG_GATEWAY_READ_TOOL
+    elif args.profile == "mobile-safe":
+        if args.tier:
+            ap.error("--tier applies only to the rig-gateway profile")
+        args.expect_tools = args.expect_tools or RIG_MOBILE_SAFE_TOOLS
         args.call_tool = args.call_tool or "system_info"
         args.marker_tool = args.marker_tool or RIG_GATEWAY_READ_TOOL
     else:
@@ -358,7 +365,8 @@ def main() -> None:
 
     key = ""
     if status in (401, 403):
-        key = (os.environ.get("RIG_TOKEN") or os.environ.get("WINREMOTE_RIG_TOKEN")
+        key = (os.environ.get("RIG_BEARER_TOKEN") or os.environ.get("RIG_TOKEN")
+               or os.environ.get("WINREMOTE_RIG_TOKEN")
                or getpass.getpass("API key (hidden): "))
         if len(key) < 32 or any(c.isspace() for c in key):
             die("input", "key must be >=32 characters with no whitespace")
@@ -383,12 +391,15 @@ def main() -> None:
 
     call_args = json.loads(args.call_args) if args.call_args else {}
     info = mcp.call(args.call_tool, call_args)
-    if args.expect_in_text and args.expect_in_text.lower() not in info.lower():
+    if args.expect_in_text is None:
+        if not any(tag in info.lower() for tag in ("windows", "darwin", "linux")):
+            die(args.call_tool, f"response did not contain a recognized OS name: {info[:400]!r}")
+    elif args.expect_in_text and args.expect_in_text.lower() not in info.lower():
         die(args.call_tool, f"response did not contain {args.expect_in_text!r}: {info[:400]!r}")
     ok(args.call_tool, "returned live data")
 
     hostname = None
-    if args.profile == "rig-gateway" and args.call_tool == "system_info":
+    if args.profile in ("rig-gateway", "mobile-safe") and args.call_tool == "system_info":
         try:
             fields = json.loads(info)
         except ValueError:
